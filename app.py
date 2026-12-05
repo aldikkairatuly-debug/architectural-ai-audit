@@ -1,10 +1,14 @@
 import os
+import time
 import streamlit as st
 from PIL import Image
 from google import genai
 from google.genai import types
 
-MODEL_NAME = "gemini-3.8-flash"
+MODELS_TO_TRY = [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+]
 
 # Настройка страницы
 st.set_page_config(
@@ -26,7 +30,7 @@ with st.sidebar:
     )
     st.markdown("---")
     st.markdown("**Команда:** ArchiTech (АЖИОЗ 25-14)")
-    st.markdown(f"**Модель:** `{MODEL_NAME}`")
+    st.markdown(f"**Основная модель:** `{MODELS_TO_TRY[0]}`")
     st.markdown(
         "**Назначение:** экспресс-проверка планировок и ручных эскизов по нормам СНиП / ҚНжЕ / ҚР ЕЖ."
     )
@@ -145,14 +149,33 @@ with col2:
             client = genai.Client(api_key=api_key)
 
             st.write(f"• {t['status_check']}")
+            response = None
+            last_error = None
+
             try:
-                response = client.models.generate_content(
-                    model=MODEL_NAME,
-                    contents=[system_prompt, image],
-                    config=types.GenerateContentConfig(
-                        temperature=0.3,
-                    ),
-                )
+                for model_id in MODELS_TO_TRY:
+                    for attempt in range(2):
+                        try:
+                            response = client.models.generate_content(
+                                model=model_id,
+                                contents=[system_prompt, image],
+                                config=types.GenerateContentConfig(
+                                    temperature=0.3,
+                                ),
+                            )
+                            break
+                        except Exception as e:
+                            last_error = e
+                            if "503" in str(e) or "UNAVAILABLE" in str(e):
+                                time.sleep(2)
+                                continue
+                            raise
+                    if response is not None:
+                        break
+
+                if response is None:
+                    raise last_error
+
                 report_text = response.text
                 st.session_state["audit_report"] = report_text
                 status.update(label=t["status_done"], state="complete", expanded=False)
