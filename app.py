@@ -196,14 +196,38 @@ def generate_audit_report(
     raise RuntimeError(f"Ошибка ИИ: {last_error}")
 
 
-def stream_chat_response(client: genai.Client, contents: list):
-    for chunk in client.models.generate_content_stream(
-        model=GEMINI_MODEL,
-        contents=contents,
-        config=types.GenerateContentConfig(temperature=0.4),
-    ):
-        if getattr(chunk, "text", None):
-            yield chunk.text
+def stream_chat_response(client: genai.Client, contents: list, max_retries: int = 3):
+    last_error = None
+    for attempt in range(max_retries):
+        try:
+            response_stream = client.models.generate_content_stream(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=types.GenerateContentConfig(temperature=0.4),
+            )
+            yielded_any = False
+            for chunk in response_stream:
+                chunk_text = getattr(chunk, "text", None)
+                if chunk_text:
+                    yielded_any = True
+                    yield chunk_text
+            if yielded_any:
+                return
+            raise RuntimeError("Пустой поток ответа от модели.")
+        except Exception as e:
+            last_error = e
+            err_str = str(e)
+            if (
+                any(
+                    code in err_str
+                    for code in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "overloaded")
+                )
+                and attempt < max_retries - 1
+            ):
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(f"Сервер временно перегружен: {last_error}")
 
 
 TEXTS = {
