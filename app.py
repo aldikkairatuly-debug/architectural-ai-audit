@@ -1,13 +1,10 @@
 import hashlib
 import io
 import os
-import time
-from datetime import datetime
-from PIL import Image, ImageStat
 import streamlit as st
 from google import genai
-from google.genai import errors as genai_errors
 from google.genai import types
+from PIL import Image
 
 MODEL = "gemini-3.8-flash"
 
@@ -15,125 +12,9 @@ st.set_page_config(
     page_title="Architectural AI Audit | ArchiTech Studio",
     page_icon="🏛️",
     layout="wide",
-    initial_sidebar_state="expanded",
-)
-
-# ==========================================
-# СТИЛИЗАЦИЯ (CSS)
-# ==========================================
-st.markdown(
-    """
-    <style>
-    .stApp {
-        background-color: #f6f7f9;
-        background-image:
-            linear-gradient(to right, rgba(30, 41, 59, 0.04) 1px, transparent 1px),
-            linear-gradient(to bottom, rgba(30, 41, 59, 0.04) 1px, transparent 1px);
-        background-size: 28px 28px;
-    }
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #16202e 0%, #1e293b 100%);
-    }
-    section[data-testid="stSidebar"] * {
-        color: #f1f5f9 !important;
-    }
-    .hero-card {
-        background: linear-gradient(135deg, #16202e 0%, #243447 60%, #2d435c 100%);
-        padding: 24px 28px;
-        border-radius: 16px;
-        color: #ffffff;
-        margin-bottom: 18px;
-        box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12);
-    }
-    .hero-badge {
-        display: inline-block;
-        background: rgba(217, 119, 6, 0.22);
-        color: #fbbf24;
-        border: 1px solid rgba(251, 191, 36, 0.4);
-        padding: 4px 12px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 600;
-        margin-bottom: 8px;
-    }
-    .hero-title {
-        font-size: 26px;
-        font-weight: 700;
-        margin: 0 0 6px 0;
-        color: #ffffff;
-        line-height: 1.25;
-    }
-    .hero-sub {
-        font-size: 14px;
-        color: #cbd5e1;
-        margin: 0;
-        line-height: 1.5;
-    }
-    div[data-testid="stVerticalBlockBorderWrapper"] {
-        background-color: #ffffff;
-        border-radius: 14px !important;
-        border: 1px solid #e2e8f0 !important;
-        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
-        padding: 6px;
-    }
-    .stButton > button[kind="primary"] {
-        background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
-        border: none;
-        border-radius: 10px;
-        font-weight: 600;
-    }
-    div[data-testid="stChatMessage"] {
-        background-color: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 14px;
-        padding: 12px 16px;
-    }
-    #MainMenu, footer {
-        visibility: hidden;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
 )
 
 api_key = st.secrets.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
-
-
-def hash_pw(password: str) -> str:
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
-
-
-DEFAULT_USERS = {
-    "student": {
-        "name": "Студент Архитектуры (2 курс)",
-        "role": "Студент KazGASA",
-        "password_hash": hash_pw("arch2026"),
-    },
-    "architech": {
-        "name": "Команда ArchiTech",
-        "role": "Разработчик / АЖиОЗ 25-14",
-        "password_hash": hash_pw("admin2026"),
-    },
-    "expert": {
-        "name": "Преподаватель / Эксперт",
-        "role": "Проверяющий",
-        "password_hash": hash_pw("expert2026"),
-    },
-    "guest_acc": {
-        "name": "Гостевой аккаунт",
-        "role": "Гость",
-        "password_hash": hash_pw("1234"),
-    },
-}
-
-st.session_state.setdefault("users_db", DEFAULT_USERS.copy())
-st.session_state.setdefault("auth_user", None)
-st.session_state.setdefault("chat_messages", [])
-st.session_state.setdefault("chat_attached_img", None)
-st.session_state.setdefault("done_keys", set())
-st.session_state.setdefault("running", False)
-st.session_state.setdefault("btn_locked", False)
-st.session_state.setdefault("active_key", None)
 
 
 @st.cache_resource
@@ -141,637 +22,208 @@ def get_client(key: str) -> genai.Client:
     return genai.Client(api_key=key)
 
 
-def fit_img(pil_img: Image.Image, max_side: int = 768) -> Image.Image:
-    img_copy = pil_img.convert("RGB")
-    if max(img_copy.size) > max_side:
-        img_copy.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
-    return img_copy
+def prep_img(img: Image.Image, max_px: int = 768) -> Image.Image:
+    im = img.convert("RGB")
+    if max(im.size) > max_px:
+        im.thumbnail((max_px, max_px))
+    return im
 
 
-def analyze_image_quality(pil_img: Image.Image) -> dict:
-    rgb = pil_img.convert("RGB")
-    w, h = rgb.size
-    stat = ImageStat.Stat(rgb)
-    brightness = sum(stat.mean) / 3.0
-    contrast = sum(stat.stddev) / 3.0
-    warnings = []
-    if min(w, h) < 400:
-        warnings.append("low_res")
-    if brightness < 65:
-        warnings.append("too_dark")
-    elif brightness > 242 and contrast < 25:
-        warnings.append("overexposed")
-    if contrast < 22:
-        warnings.append("low_contrast")
-    return {
-        "width": w,
-        "height": h,
-        "brightness": round(brightness, 1),
-        "contrast": round(contrast, 1),
-        "warnings": warnings,
-    }
-
-
-def _is_retryable_error(err: Exception) -> bool:
-    if isinstance(err, genai_errors.ServerError):
-        return True
-    msg = str(err).upper()
-    return any(
-        code in msg
-        for code in ("503", "429", "500", "502", "504", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "OVERLOADED")
-    )
-
-
-def ask_once(contents: list, temp: float = 0.25, status_container=None, lang: str = "Русский") -> str:
+def ask_ai(contents: list, temp: float = 0.3) -> str:
+    if not api_key:
+        raise RuntimeError("Не найден GEMINI_API_KEY в Secrets.")
     client = get_client(api_key)
-    last_err = None
-    for attempt in range(2):
-        try:
-            if status_container is not None and attempt > 0:
-                msg = (
-                    "• Сервер жүктемелі, қайта сұрау..."
-                    if lang == "Қазақша"
-                    else "• Сервер перегружен, быстрый повтор..."
-                )
-                status_container.write(msg)
-            resp = client.models.generate_content(
-                model=MODEL,
-                contents=contents,
-                config=types.GenerateContentConfig(temperature=temp),
-            )
-            if getattr(resp, "text", None) and resp.text.strip():
-                return resp.text.strip()
-            raise RuntimeError("Пустой ответ от модели.")
-        except Exception as e:
-            last_err = e
-            if _is_retryable_error(e) and attempt == 0:
-                time.sleep(0.3)
-                continue
-            break
-    raise RuntimeError(
-        f"Сервер ИИ временно перегружен ({type(last_err).__name__}). Повторите через несколько секунд."
+    resp = client.models.generate_content(
+        model=MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(temperature=temp),
     )
+    txt = (getattr(resp, "text", None) or "").strip()
+    if not txt:
+        raise RuntimeError("Модель вернула пустой ответ.")
+    return txt
 
 
-def stream_reply(contents: list, temp: float = 0.4):
-    client = get_client(api_key)
-    last_err = None
-    for attempt in range(2):
-        try:
-            got = False
-            for chunk in client.models.generate_content_stream(
-                model=MODEL,
-                contents=contents,
-                config=types.GenerateContentConfig(temperature=temp),
-            ):
-                chunk_text = getattr(chunk, "text", None)
-                if chunk_text:
-                    got = True
-                    yield chunk_text
-            if got:
-                return
-            raise RuntimeError("Пустой поток ответа от модели.")
-        except Exception as e:
-            last_err = e
-            if _is_retryable_error(e) and attempt == 0:
-                time.sleep(0.3)
-                continue
-            break
-    raise RuntimeError(
-        f"Сервер ИИ временно перегружен ({type(last_err).__name__}). Повторите через несколько секунд."
-    )
+pw_hash = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
 
-
-TEXTS = {
-    "Русский": {
-        "nav_title": "Разделы платформы",
-        "badge": "ARCHITECTURAL AI STUDIO • СНиП / ҚНжЕ / ҚР ЕЖ",
-        "pages": [
-            "Экспресс-аудит планировки",
-            "ИИ-ассистент архитектора",
-            "Шпаргалка норм ҚНжЕ / ҚР ЕЖ",
-        ],
-        "title": "Интеллектуальный экспресс-аудит планировок",
-        "subtitle": "Загрузите фото эскиза или плана, получите структурированный аудит и обсудите правки с ИИ-ассистентом.",
-        "step1": "1. Исходные данные чертежа",
-        "obj_label": "Тип объекта / помещения:",
-        "obj_types": [
-            "Квартира / жилая комната",
-            "Частный / индивидуальный жилой дом",
-            "Общественное / учебное пространство",
-            "Офис / коммерческое помещение",
-        ],
-        "focus_label": "Фокус проверки:",
-        "focus_options": [
-            "Комплексный аудит (эргономика + нормы + зонирование)",
-            "Проходы, двери и доступность передвижения",
-            "Мокрые зоны, кухня и инженерная логика",
-            "Свет, инсоляция и функциональное зонирование",
-        ],
-        "upload_label": "Выберите изображение плана или эскиза (PNG, JPG, JPEG)",
-        "uploaded_caption": "Загруженный план",
-        "btn_run": "Запустить анализ планировки",
-        "btn_running": "Выполняется анализ...",
-        "btn_done": "Анализ для этого чертежа выполнен",
-        "step2": "2. Экспертное заключение ИИ",
-        "status_running": "ИИ выполняет экспресс-аудит планировки...",
-        "status_connect": "Подключение к системе ИИ-анализа...",
-        "status_done": "Аудит завершён! Детали можно обсудить во вкладке «ИИ-ассистент архитектора».",
-        "download_txt": "Скачать (.txt)",
-        "download_md": "Скачать (.md)",
-        "no_key": "Добавьте `GEMINI_API_KEY` в Secrets приложения.",
-        "no_file": "Загрузите изображение планировки слева, чтобы начать аудит.",
-        "q_low_res": "Низкое разрешение (< 400 px).",
-        "q_too_dark": "Снимок темноват — лучше переснять при лучшем освещении.",
-        "q_overexposed": "Снимок засвечен.",
-        "q_low_contrast": "Низкий контраст линий.",
-        "metric_size": "Размер",
-        "metric_light": "Свет",
-        "metric_contrast": "Контраст",
-        "chat_title": "ИИ-ассистент архитектора",
-        "chat_subtitle": "Задавайте вопросы по архитектуре, нормам РК или обсуждайте загруженный чертёж.",
-        "chat_context_on": "Отчёт последнего аудита подключён к диалогу.",
-        "chat_use_image": "Прикреплять картинку чертежа к каждому вопросу",
-        "chat_context_off": "План пока не загружен — можно общаться в чате или прикрепить фото ниже.",
-        "chat_attach": "Прикрепить фото эскиза к сообщению",
-        "chat_placeholder": "Напишите вопрос ИИ-ассистенту...",
-        "chat_clear": "Очистить чат",
-        "quick_prompts_label": "Быстрые вопросы:",
-        "quick_prompts": [
-            "Как исправить главные ошибки в моём плане?",
-            "Минимальные ширины коридоров и дверей по нормам РК?",
-            "Как зонировать 1-комнатную квартиру-студию?",
-            "Требования к инсоляции жилых комнат?",
-        ],
-        "auth_title": "Вход в платформу ArchiTech Studio",
-        "auth_sub": "Войдите по аккаунту или откройте сервис в гостевом режиме в один клик.",
-        "tab_login": "Вход",
-        "tab_reg": "Регистрация",
-        "login_user": "Логин",
-        "login_pass": "Пароль",
-        "btn_login": "Войти",
-        "btn_guest": "Войти как гость (без регистрации)",
-        "guest_hint": "Гостевой режим открывает полный доступ ко всем разделам.",
-        "reg_name": "Имя или группа",
-        "reg_user": "Логин",
-        "reg_pass": "Пароль",
-        "btn_reg": "Создать аккаунт",
-        "logout_btn": "Выйти",
-    },
-    "Қазақша": {
-        "nav_title": "Платформа бөлімдері",
-        "badge": "ARCHITECTURAL AI STUDIO • ҚНжЕ / ҚР ЕЖ",
-        "pages": [
-            "Жоспарлауға экспресс-аудит",
-            "Сәулетші ЖИ-ассистенті",
-            "ҚНжЕ / ҚР ЕЖ нормалар анықтамалығы",
-        ],
-        "title": "Сәулеттік жоспарлауларды зияткерлік экспресс-аудиттеу",
-        "subtitle": "Эскиз немесе жоспар суретін жүктеңіз, аудит алыңыз және түзетулерді ЖИ-ассистентпен талқылаңыз.",
-        "step1": "1. Сызбаның бастапқы деректері",
-        "obj_label": "Нысан / бөлме түрі:",
-        "obj_types": [
-            "Пәтер / тұрғын бөлме",
-            "Жеке тұрғын үй",
-            "Қоғамдық / оқу кеңістігі",
-            "Кеңсе / коммерциялық үй-жай",
-        ],
-        "focus_label": "Тексеру басымдығы:",
-        "focus_options": [
-            "Кешенді аудит (эргономика + нормалар + аймақтау)",
-            "Өту жолдары, есіктер және қозғалыс ыңғайлылығы",
-            "Ылғалды аймақтар, асүй және инженерлік логика",
-            "Жарық, инсоляция және функционалдық аймақтау",
-        ],
-        "upload_label": "Жоспар немесе эскиз суретін таңдаңыз (PNG, JPG, JPEG)",
-        "uploaded_caption": "Жүктелген жоспар",
-        "btn_run": "Жоспарлауды талдауды бастау",
-        "btn_running": "Талдау жүріп жатыр...",
-        "btn_done": "Бұл сызба бойынша талдау орындалды",
-        "step2": "2. ЖИ сараптамалық қорытындысы",
-        "status_running": "ЖИ жоспарлауға экспресс-аудит жүргізуде...",
-        "status_connect": "ЖИ-талдау жүйесіне қосылу...",
-        "status_done": "Аудит аяқталды! Толығырақ «Сәулетші ЖИ-ассистенті» бөлімінде талқылауға болады.",
-        "download_txt": "Жүктеу (.txt)",
-        "download_md": "Жүктеу (.md)",
-        "no_key": "Secrets бөліміне `GEMINI_API_KEY` қосыңыз.",
-        "no_file": "Бастау үшін сол жақтан жоспар суретін жүктеңіз.",
-        "q_low_res": "Ажыратымдылық төмен (< 400 px).",
-        "q_too_dark": "Сурет күңгірттеу — жарық жерде қайта түсіріңіз.",
-        "q_overexposed": "Сурет тым жарық.",
-        "q_low_contrast": "Контраст төмен.",
-        "metric_size": "Өлшем",
-        "metric_light": "Жарық",
-        "metric_contrast": "Контраст",
-        "chat_title": "Сәулетші ЖИ-ассистенті",
-        "chat_subtitle": "Сәулет, ҚР нормалары бойынша сұрақ қойыңыз немесе жүктелген сызбаны талқылаңыз.",
-        "chat_context_on": "Соңғы аудит есебі диалогқа қосылған.",
-        "chat_use_image": "Әр сұрақпен бірге сызба суретін жіберу",
-        "chat_context_off": "Жоспар әлі жүктелмеген — еркін чатта сөйлесуге немесе фото тіркеуге болады.",
-        "chat_attach": "Хабарламаға эскиз суретін тіркеу",
-        "chat_placeholder": "ЖИ-ассистентке сұрақ жазыңыз...",
-        "chat_clear": "Тарихты тазалау",
-        "quick_prompts_label": "Жылдам сұрақтар:",
-        "quick_prompts": [
-            "Жоспарымдағы негізгі қателерді қалай түзетуге болады?",
-            "ҚР нормасы бойынша дәліз бен есіктің ең аз ені қандай?",
-            "1 бөлмелі пәтер-студияны қалай аймақтау керек?",
-            "Тұрғын бөлмелердің инсоляция талаптары қандай?",
-        ],
-        "auth_title": "ArchiTech Studio платформасына кіру",
-        "auth_sub": "Аккаунтпен кіріңіз не бір батырмамен қонақ ретінде ашыңыз.",
-        "tab_login": "Кіру",
-        "tab_reg": "Тіркелу",
-        "login_user": "Логин",
-        "login_pass": "Құпиясөз",
-        "btn_login": "Кіру",
-        "btn_guest": "Қонақ ретінде кіру (тіркелусіз)",
-        "guest_hint": "Қонақ режимі барлық бөлімдерге толық қолжетімділік береді.",
-        "reg_name": "Аты-жөні немесе топ",
-        "reg_user": "Логин",
-        "reg_pass": "Құпиясөз",
-        "btn_reg": "Аккаунт құру",
-        "logout_btn": "Шығу",
-    },
-}
+st.session_state.setdefault("users", {"student": pw_hash("arch2026"), "guest_acc": pw_hash("1234")})
+st.session_state.setdefault("user", None)
+st.session_state.setdefault("chat", [])
+st.session_state.setdefault("busy", False)
+st.session_state.setdefault("last_done", None)
+st.session_state.setdefault("plan_img", None)
+st.session_state.setdefault("plan_hash", None)
+st.session_state.setdefault("report", "")
 
 with st.sidebar:
-    st.markdown("## ArchiTech Studio")
-    lang = st.radio("Язык / Тіл:", options=["Русский", "Қазақша"], index=0)
-    t = TEXTS[lang]
-    if st.session_state["auth_user"] is not None:
-        u = st.session_state["auth_user"]
-        st.markdown("---")
-        st.markdown(f"**{u['name']}**")
-        st.caption(u["role"])
-        if st.button(t["logout_btn"], use_container_width=True):
-            st.session_state["auth_user"] = None
+    st.title("ArchiTech Studio")
+    lang = st.radio("Язык / Тіл", ["Русский", "Қазақша"])
+    if st.session_state["user"]:
+        st.write(f"Пользователь: **{st.session_state['user']}**")
+        if st.button("Выйти / Шығу", use_container_width=True):
+            st.session_state["user"] = None
             st.rerun()
-        st.markdown("---")
-        selected_page = st.radio(t["nav_title"], options=t["pages"], index=0)
+        page = st.radio(
+            "Раздел / Бөлім",
+            ["Аудит планировки", "ИИ-чат", "Нормы ҚНжЕ / ҚР ЕЖ"],
+        )
     else:
-        selected_page = None
-    st.markdown("---")
-    st.markdown("**Команда:** ArchiTech (АЖиОЗ 25-14)")
+        page = None
 
-
-def render_hero(title_text: str, subtitle_text: str):
-    st.markdown(
-        f'<div class="hero-card"><div class="hero-badge">{t["badge"]}</div>'
-        f'<div class="hero-title">{title_text}</div><p class="hero-sub">{subtitle_text}</p></div>',
-        unsafe_allow_html=True,
-    )
-
-
-# ==========================================
-# ЭКРАН ВХОДА
-# ==========================================
-if st.session_state["auth_user"] is None:
-    render_hero(t["auth_title"], t["auth_sub"])
-    _, center_col, _ = st.columns([1, 1.5, 1])
-    with center_col:
-        with st.container(border=True):
-            tab_in, tab_up = st.tabs([t["tab_login"], t["tab_reg"]])
-            with tab_in:
-                with st.form("login_form"):
-                    u_in = st.text_input(t["login_user"], placeholder="student")
-                    p_in = st.text_input(t["login_pass"], type="password", placeholder="arch2026")
-                    ok_login = st.form_submit_button(t["btn_login"], type="primary", use_container_width=True)
-                if ok_login:
-                    uc = u_in.strip().lower()
-                    db = st.session_state["users_db"]
-                    if uc in db and db[uc]["password_hash"] == hash_pw(p_in):
-                        st.session_state["auth_user"] = {
-                            "username": uc,
-                            "name": db[uc]["name"],
-                            "role": db[uc]["role"],
-                            "is_guest": False,
-                        }
-                        st.rerun()
-                    else:
-                        st.error("Неверный логин или пароль. Демо: `student` / `arch2026`")
-                with st.expander("Демо-аккаунты"):
-                    st.markdown("- `student` / `arch2026`\n- `architech` / `admin2026`\n- `expert` / `expert2026`")
-            with tab_up:
-                with st.form("reg_form"):
-                    rn = st.text_input(t["reg_name"])
-                    ru = st.text_input(t["reg_user"])
-                    rp = st.text_input(t["reg_pass"], type="password")
-                    ok_reg = st.form_submit_button(t["btn_reg"], type="primary", use_container_width=True)
-                if ok_reg:
-                    un = ru.strip().lower()
-                    if not un or not rp or not rn.strip():
-                        st.warning("Заполните все поля.")
-                    elif un in st.session_state["users_db"]:
-                        st.error("Логин уже занят.")
-                    else:
-                        st.session_state["users_db"][un] = {
-                            "name": rn.strip(),
-                            "role": "Пользователь",
-                            "password_hash": hash_pw(rp),
-                        }
-                        st.session_state["auth_user"] = {
-                            "username": un,
-                            "name": rn.strip(),
-                            "role": "Пользователь",
-                            "is_guest": False,
-                        }
-                        st.rerun()
-            st.markdown("---")
-            if st.button(t["btn_guest"], use_container_width=True):
-                st.session_state["auth_user"] = {
-                    "username": "guest",
-                    "name": "Гость / Қонақ",
-                    "role": "Гость",
-                    "is_guest": True,
-                }
+if not st.session_state["user"]:
+    st.title("🏛️ Architectural AI Audit")
+    tab1, tab2 = st.tabs(["Вход", "Регистрация"])
+    with tab1:
+        login_u = st.text_input("Логин", value="student")
+        login_p = st.text_input("Пароль", type="password", value="arch2026")
+        if st.button("Войти", type="primary"):
+            if st.session_state["users"].get(login_u.strip()) == pw_hash(login_p):
+                st.session_state["user"] = login_u.strip()
                 st.rerun()
-            st.caption(t["guest_hint"])
-    st.stop()
-
-if not api_key:
-    st.error(t["no_key"])
+            else:
+                st.error("Неверный логин или пароль.")
+    with tab2:
+        new_u = st.text_input("Новый логин")
+        new_p = st.text_input("Новый пароль", type="password")
+        if st.button("Создать аккаунт"):
+            if new_u.strip() and new_p:
+                st.session_state["users"][new_u.strip()] = pw_hash(new_p)
+                st.session_state["user"] = new_u.strip()
+                st.rerun()
+            else:
+                st.warning("Введите логин и пароль.")
+    if st.button("Войти как гость"):
+        st.session_state["user"] = "Гость"
+        st.rerun()
     st.stop()
 
 out_lang = "казахском" if lang == "Қазақша" else "русском"
 
+if page == "Аудит планировки":
+    st.title("🏛️ Экспресс-аудит планировки")
+    left, right = st.columns([1, 1.3])
 
-# ==========================================
-# СТРАНИЦА 1: ЭКСПРЕСС-АУДИТ
-# ==========================================
-if selected_page == t["pages"][0]:
-    render_hero(t["title"], t["subtitle"])
-    col1, col2 = st.columns([1, 1.35], gap="large")
-    with col1:
-        with st.container(border=True):
-            st.subheader(t["step1"])
-            object_type = st.selectbox(t["obj_label"], t["obj_types"])
-            focus_area = st.selectbox(t["focus_label"], t["focus_options"])
-            uploaded_file = st.file_uploader(
-                t["upload_label"], type=["png", "jpg", "jpeg"], key="audit_uploader"
-            )
+    with left:
+        obj = st.selectbox("Тип объекта", ["Квартира", "Частный дом", "Общественное/учебное", "Офис"])
+        uploaded = st.file_uploader("Загрузите чертёж или эскиз", type=["png", "jpg", "jpeg"])
 
-            image = None
-            img_sig = st.session_state.get("plan_sig")
-            q = None
-            if uploaded_file is not None:
-                raw_bytes = uploaded_file.getvalue()
-                img_sig = hashlib.md5(raw_bytes).hexdigest()
-                st.session_state["plan_sig"] = img_sig
-                image = Image.open(io.BytesIO(raw_bytes))
-                st.session_state["current_image"] = fit_img(image, max_side=768)
-                q = analyze_image_quality(image)
-                st.image(
-                    image,
-                    caption=f"{t['uploaded_caption']} ({q['width']}x{q['height']} px)",
-                    use_container_width=True,
-                )
-                m1, m2, m3 = st.columns(3)
-                m1.metric(t["metric_size"], f"{q['width']}x{q['height']}")
-                m2.metric(t["metric_light"], f"{q['brightness']}/255")
-                m3.metric(t["metric_contrast"], f"{q['contrast']}")
-                w_map = {
-                    "low_res": t["q_low_res"],
-                    "too_dark": t["q_too_dark"],
-                    "overexposed": t["q_overexposed"],
-                    "low_contrast": t["q_low_contrast"],
-                }
-                for wc in q["warnings"]:
-                    st.warning(w_map[wc])
-            elif st.session_state.get("current_image") is not None:
-                image = st.session_state["current_image"]
-                st.image(image, caption=t["uploaded_caption"], use_container_width=True)
+        if uploaded is not None:
+            raw = uploaded.getvalue()
+            h = hashlib.md5(raw).hexdigest()
+            if h != st.session_state["plan_hash"]:
+                st.session_state["plan_hash"] = h
+                st.session_state["plan_img"] = prep_img(Image.open(io.BytesIO(raw)), 768)
+                st.session_state["last_done"] = None
 
-            check_key = f"{img_sig}_{object_type}_{focus_area}_{lang}" if img_sig else None
+        img = st.session_state["plan_img"]
+        if img is not None:
+            st.image(img, use_container_width=True)
 
-            if check_key is not None and st.session_state["active_key"] not in (None, check_key):
-                st.session_state["btn_locked"] = False
+        run_id = f"{st.session_state['plan_hash']}_{obj}_{lang}" if img is not None else None
+        is_done = (run_id is not None) and (st.session_state["last_done"] == run_id) and bool(st.session_state["report"])
+        disabled = (img is None) or st.session_state["busy"] or is_done
 
-            already_done = (
-                check_key is not None
-                and check_key in st.session_state["done_keys"]
-                and "audit_report" in st.session_state
-            )
-
-            is_disabled = (
-                (image is None)
-                or already_done
-                or st.session_state["running"]
-                or st.session_state["btn_locked"]
-            )
-
-            if already_done:
-                btn_label = t["btn_done"]
-            elif st.session_state["running"] or st.session_state["btn_locked"]:
-                btn_label = t["btn_running"]
-            else:
-                btn_label = t["btn_run"]
-
-            def _lock_btn():
-                st.session_state["btn_locked"] = True
-                st.session_state["active_key"] = check_key
-
-            analyze_clicked = st.button(
-                btn_label,
-                type="primary",
-                use_container_width=True,
-                disabled=is_disabled,
-                key="check_plan_btn",
-                on_click=_lock_btn,
-            )
-
-    with col2:
-        with st.container(border=True):
-            st.subheader(t["step2"])
-            if analyze_clicked and image is not None and not already_done and not st.session_state["running"]:
-                st.session_state["running"] = True
-                out_lang = "казахском" if lang == "Қазақша" else "русском"
-                prompt = (
-                    f"Эксперт-архитектор по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ). Язык: {out_lang}. "
-                    f"Объект: {object_type}. Фокус: {focus_area}. "
-                    "Кратко и по делу в 4 пунктах: 1) что на плане, 2) ошибки и нормы, 3) улучшения, 4) чего не хватает. "
-                    "Размеры не выдумывай, если не подписаны."
-                )
-                with st.status(t["status_running"], expanded=True) as status:
-                    status.write(f"• {t['status_connect']}")
-                    try:
-                        report = ask_once(
-                            [prompt, fit_img(image, max_side=768)],
-                            temp=0.25,
-                            status_container=status,
-                            lang=lang,
-                        )
-                        st.session_state["audit_report"] = report
-                        st.session_state["audit_timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        if check_key is not None:
-                            st.session_state["done_keys"].add(check_key)
-                        status.update(label=t["status_done"], state="complete", expanded=False)
-                        st.session_state["running"] = False
-                        st.rerun()
-                    except Exception as e:
-                        st.session_state["running"] = False
-                        st.session_state["btn_locked"] = False
-                        status.update(label="Ошибка / Қате", state="error", expanded=True)
-                        st.warning(str(e))
-
-            if "audit_report" in st.session_state:
-                st.markdown(st.session_state["audit_report"])
-                st.markdown("---")
-                md_doc = (
-                    f"# Architectural AI Audit — Отчёт\n"
-                    f"- **Пользователь:** {st.session_state['auth_user']['name']}\n"
-                    f"- **Дата:** {st.session_state.get('audit_timestamp', '')}\n\n---\n\n"
-                    f"{st.session_state['audit_report']}"
-                )
-                c_a, c_b = st.columns(2)
-                c_a.download_button(
-                    t["download_txt"],
-                    st.session_state["audit_report"].encode("utf-8"),
-                    "report.txt",
-                    "text/plain",
-                    use_container_width=True,
-                )
-                c_b.download_button(
-                    t["download_md"],
-                    md_doc.encode("utf-8"),
-                    "report.md",
-                    "text/markdown",
-                    use_container_width=True,
-                )
-            elif image is None:
-                st.info(t["no_file"])
-
-
-# ==========================================
-# СТРАНИЦА 2: ИИ-АССИСТЕНТ
-# ==========================================
-elif selected_page == t["pages"][1]:
-    render_hero(t["chat_title"], t["chat_subtitle"])
-    with st.container(border=True):
-        tc1, tc2 = st.columns([3.5, 1])
-        with tc1:
-            has_context = (
-                st.session_state.get("audit_report") is not None
-                or st.session_state.get("current_image") is not None
-                or st.session_state.get("chat_attached_img") is not None
-            )
-            if has_context:
-                st.info(t["chat_context_on"])
-            else:
-                st.caption(t["chat_context_off"])
-        with tc2:
-            if st.button(t["chat_clear"], use_container_width=True):
-                st.session_state["chat_messages"] = []
-                st.session_state["chat_attached_img"] = None
-                st.rerun()
-
-        send_base_img = False
-        if st.session_state.get("current_image") is not None:
-            send_base_img = st.checkbox(
-                t["chat_use_image"],
-                value=False,
-            )
-
-        st.caption(t["quick_prompts_label"])
-        q_cols = st.columns(2)
-        quick_msg = None
-        for i, q_txt in enumerate(t["quick_prompts"]):
-            if q_cols[i % 2].button(q_txt, key=f"qp_{i}", use_container_width=True):
-                quick_msg = q_txt
-
-        with st.expander(t["chat_attach"], expanded=False):
-            c_up = st.file_uploader(
-                t["chat_attach"],
-                type=["png", "jpg", "jpeg"],
-                key="chat_img_up",
-                label_visibility="collapsed",
-            )
-            if c_up is not None:
-                try:
-                    st.session_state["chat_attached_img"] = fit_img(
-                        Image.open(io.BytesIO(c_up.getvalue())).convert("RGB"),
-                        max_side=768,
-                    )
-                except Exception:
-                    st.session_state["chat_attached_img"] = None
-                    st.error("Не удалось открыть вложение. Загрузите корректный файл PNG или JPG.")
-
-            if st.session_state.get("chat_attached_img") is not None:
-                st.image(st.session_state["chat_attached_img"], width=220)
-                if st.button("Убрать вложение", key="clear_chat_img"):
-                    st.session_state["chat_attached_img"] = None
-                    st.rerun()
-
-    st.markdown("")
-    for m in st.session_state["chat_messages"]:
-        with st.chat_message(m["role"], avatar="🧑‍🎓" if m["role"] == "user" else "🏛️"):
-            st.markdown(m["content"])
-
-    typed_msg = st.chat_input(t["chat_placeholder"])
-    msg_to_send = typed_msg or quick_msg
-    if msg_to_send:
-        out_lang = "казахском" if lang == "Қазақша" else "русском"
-        prev_msgs = st.session_state["chat_messages"][:-1][-3:] if st.session_state["chat_messages"] else []
-        st.session_state["chat_messages"].append({"role": "user", "content": msg_to_send})
-        with st.chat_message("user", avatar="🧑‍🎓"):
-            st.markdown(msg_to_send)
-
-        hist = "\n".join(
-            [
-                f"{'Пользователь' if x['role'] == 'user' else 'Ассистент'}: {x['content'][:300]}"
-                for x in prev_msgs
-            ]
-        )
-        aud_ctx = (
-            f"\nОтчёт аудита:\n{st.session_state['audit_report'][:700]}\n"
-            if st.session_state.get("audit_report")
-            else ""
-        )
-        sys_chat = (
-            f"ИИ-ассистент архитектора (нормы РК: СНиП, ҚНжЕ, ҚР ЕЖ). Язык: {out_lang}. Кратко и по делу.{aud_ctx}\n"
-            f"Диалог:\n{hist}\nВопрос: {msg_to_send}"
-        )
-        payload = [sys_chat]
-        if st.session_state.get("chat_attached_img") is not None:
-            payload.append(st.session_state["chat_attached_img"])
-        elif send_base_img and st.session_state.get("current_image") is not None:
-            payload.append(st.session_state["current_image"])
-
-        with st.chat_message("assistant", avatar="🏛️"):
-            try:
-                ans = st.write_stream(stream_reply(payload, temp=0.4))
-                if ans:
-                    st.session_state["chat_messages"].append({"role": "assistant", "content": ans})
-            except Exception as e:
-                st.warning(str(e))
-
-
-# ==========================================
-# СТРАНИЦА 3: СПРАВОЧНИК НОРМ
-# ==========================================
-elif selected_page == t["pages"][2]:
-    render_hero(
-        "ҚНжЕ / ҚР ЕЖ нормалар анықтамалығы" if lang == "Қазақша" else "Шпаргалка норм СНиП / ҚНжЕ / ҚР ЕЖ",
-        "2-курс студенттеріне арналған негізгі өлшемдер." if lang == "Қазақша" else "Базовые ориентиры для студентов 2 курса.",
-    )
-    with st.container(border=True):
-        if lang == "Қазақша":
-            st.markdown(
-                "| Элемент | Ұсынылатын өлшем |\n"
-                "| :--- | :--- |\n"
-                "| Кіреберіс дәліз | **1400–1500 мм** |\n"
-                "| Пәтер дәлізі | **1000–1200 мм** |\n"
-                "| Бөлме есігі | **800–900 мм** |\n"
-                "| Санузел есігі (сыртқа ашылады) | **600–700 мм** |\n"
-                "| Баспалдақ маршы | **900–1000 мм** |"
-            )
+        if st.session_state["busy"]:
+            label = "⏳ Проверяем..."
+        elif is_done:
+            label = "✅ Проверено"
         else:
-            st.markdown(
-                "| Элемент | Рекомендуемый минимум |\n"
-                "| :--- | :--- |\n"
-                "| Прихожая | **1400–1500 мм** |\n"
-                "| Коридор | **1000–1200 мм** |\n"
-                "| Межкомнатная дверь | **800–900 мм** |\n"
-                "| Дверь санузла (наружу) | **600–700 мм** |\n"
-                "| Лестничный марш | **900–1000 мм** |"
+            label = "🚀 Проверить чертёж"
+
+        clicked = st.button(label, type="primary", disabled=disabled, use_container_width=True)
+
+    with right:
+        if clicked and img is not None and not st.session_state["busy"]:
+            st.session_state["busy"] = True
+            prompt = (
+                f"Ты архитектор по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ). Отвечай строго на {out_lang} языке. "
+                f"Объект: {obj}. Дай краткий разбор по пунктам: "
+                "1) что на плане, 2) ошибки и нормы, 3) что улучшить, 4) чего не хватает. "
+                "Размеры не выдумывай, если их нет на чертеже."
             )
+            try:
+                with st.spinner("Анализируем чертёж..."):
+                    st.session_state["report"] = ask_ai([prompt, img], temp=0.25)
+                st.session_state["last_done"] = run_id
+            except Exception as e:
+                st.error(f"Ошибка: {e}")
+            finally:
+                st.session_state["busy"] = False
+
+        if st.session_state["report"]:
+            st.markdown(st.session_state["report"])
+            st.download_button(
+                "Скачать отчёт (.txt)",
+                st.session_state["report"].encode("utf-8"),
+                file_name="audit_report.txt",
+            )
+        elif img is None:
+            st.info("Загрузите изображение слева, чтобы начать проверку.")
+
+elif page == "ИИ-чат":
+    st.title("💬 ИИ-ассистент архитектора")
+
+    c1, c2 = st.columns([3, 1])
+    with c1:
+        attach_plan = st.checkbox("Прикреплять текущий чертёж к вопросу", value=False)
+    with c2:
+        if st.button("Очистить чат", use_container_width=True):
+            st.session_state["chat"] = []
+            st.rerun()
+
+    for item in st.session_state["chat"]:
+        with st.chat_message(item["role"]):
+            st.markdown(item["text"])
+
+    q = st.chat_input("Задайте вопрос по планировке или нормам РК...")
+    if q:
+        st.session_state["chat"].append({"role": "user", "text": q})
+        with st.chat_message("user"):
+            st.markdown(q)
+
+        history_txt = "\n".join(
+            f"{m['role']}: {m['text'][:250]}" for m in st.session_state["chat"][-5:-1]
+        )
+        rep_txt = st.session_state["report"][:600] if st.session_state["report"] else ""
+        sys_prompt = (
+            f"Ты ИИ-ассистент архитектора (нормы РК: СНиП, ҚНжЕ, ҚР ЕЖ). "
+            f"Отвечай кратко и по делу на {out_lang} языке.\n"
+            f"Предыдущий аудит: {rep_txt}\n"
+            f"История: {history_txt}\n"
+            f"Вопрос: {q}"
+        )
+        payload = [sys_prompt]
+        if attach_plan and st.session_state["plan_img"] is not None:
+            payload.append(st.session_state["plan_img"])
+
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Думаю..."):
+                    ans = ask_ai(payload, temp=0.4)
+                st.markdown(ans)
+                st.session_state["chat"].append({"role": "assistant", "text": ans})
+            except Exception as e:
+                st.error(f"Ошибка: {e}")
+
+else:
+    st.title("📐 Нормы ҚНжЕ / ҚР ЕЖ")
+    if lang == "Қазақша":
+        st.markdown(
+            "| Элемент | Ұсынылатын минимум |\n"
+            "| :--- | :--- |\n"
+            "| Кіреберіс | **1400–1500 мм** |\n"
+            "| Дәліз | **1000–1200 мм** |\n"
+            "| Бөлме есігі | **800–900 мм** |\n"
+            "| Санузел есігі (сыртқа) | **600–700 мм** |\n"
+            "| Баспалдақ | **900–1000 мм** |"
+        )
+    else:
+        st.markdown(
+            "| Элемент | Рекомендуемый минимум |\n"
+            "| :--- | :--- |\n"
+            "| Прихожая | **1400–1500 мм** |\n"
+            "| Коридор | **1000–1200 мм** |\n"
+            "| Межкомнатная дверь | **800–900 мм** |\n"
+            "| Дверь санузла (наружу) | **600–700 мм** |\n"
+            "| Лестничный марш | **900–1000 мм** |"
+        )
