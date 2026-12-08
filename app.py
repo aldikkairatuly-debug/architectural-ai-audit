@@ -786,4 +786,5 @@ elif selected_page == t["pages"][1]:
         payload = [sys_chat]
         if st.session_state.get("chat_attached_img") is not None:
             payload.append(st.session_state["chat_attached_img"])
-        elif send_base_img and st.session_state.get("current_image
+        elif send_base_img and st.session_state.get("current_image") is not None:
+            payload.append(st.session_state["current_image"])
