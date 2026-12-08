@@ -169,7 +169,7 @@ def get_client(key: str) -> genai.Client:
 
 
 @st.cache_data(show_spinner=False)
-def process_uploaded_bytes(raw_bytes: bytes, max_side: int = 768) -> tuple[Image.Image, dict]:
+def process_uploaded_bytes(raw_bytes: bytes, max_side: int = 640) -> tuple[Image.Image, dict]:
     pil_img = Image.open(io.BytesIO(raw_bytes))
     rgb = pil_img.convert("RGB")
     w, h = rgb.size
@@ -192,7 +192,7 @@ def process_uploaded_bytes(raw_bytes: bytes, max_side: int = 768) -> tuple[Image
         resized.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
 
     buf = io.BytesIO()
-    resized.save(buf, format="JPEG", quality=85, optimize=True)
+    resized.save(buf, format="JPEG", quality=75, optimize=True)
     jpeg_img = Image.open(io.BytesIO(buf.getvalue()))
     jpeg_img.load()
 
@@ -241,7 +241,6 @@ def ask_ai(contents: list, temp: float = 0.25, allow_model_fallback: bool = True
     quota_hit = False
     overload_hit = False
 
-    # Начинаем со стартового ключа, сохраняя порядок всех доступных ключей
     start_idx = st.session_state.get("last_key_used", 0)
     if start_idx < 1 or start_idx > len(API_KEYS):
         start_idx = 0
@@ -271,26 +270,29 @@ def ask_ai(contents: list, temp: float = 0.25, allow_model_fallback: bool = True
                     last_err = e
                     if _is_quota_error(e):
                         quota_hit = True
-                        # Переключаемся на следующий API-ключ
                         break
                     if _is_retryable_error(e):
                         overload_hit = True
                         if attempt == 0:
-                            time.sleep(1.5)
+                            time.sleep(0.5)
                             continue
-                        # После повтора пробуем следующий ключ или модель
                         break
                     raise RuntimeError(f"Ошибка запроса к ИИ: {e}")
+
+        if quota_hit and len(API_KEYS) > 1:
+            continue
+        if not overload_hit:
+            break
 
     if quota_hit:
         raise RuntimeError(
             "Исчерпан лимит запросов (429 RESOURCE_EXHAUSTED) по доступным ключам. "
-            "Добавьте резервный ключ с другого аккаунта в .streamlit/secrets.toml или повторите позже."
+            "Добавьте резервный ключ с другого аккаунта или повторите позже."
         )
     if overload_hit:
         raise RuntimeError(
             f"503 UNAVAILABLE — модель временно перегружена ({type(last_err).__name__}). "
-            "Подождите 1–2 минуты и повторите запрос."
+            "Повторите через 1–2 минуты."
         )
     raise RuntimeError(f"Ошибка запроса к ИИ: {last_err}")
 
@@ -570,7 +572,7 @@ if selected_page == t["pages"][0]:
                 if new_sig != img_sig:
                     img_sig = new_sig
                     st.session_state["plan_sig"] = img_sig
-                    processed_img, q = process_uploaded_bytes(raw_bytes, max_side=768)
+                    processed_img, q = process_uploaded_bytes(raw_bytes, max_side=640)
                     st.session_state["current_image"] = processed_img
                     st.session_state["plan_meta"] = q
                     st.session_state["btn_locked"] = False
@@ -743,7 +745,7 @@ elif selected_page == t["pages"][1]:
             )
             if c_up is not None:
                 try:
-                    att_img, _ = process_uploaded_bytes(c_up.getvalue(), max_side=768)
+                    att_img, _ = process_uploaded_bytes(c_up.getvalue(), max_side=640)
                     st.session_state["chat_attached_img"] = att_img
                 except Exception:
                     st.session_state["chat_attached_img"] = None
@@ -784,45 +786,4 @@ elif selected_page == t["pages"][1]:
         payload = [sys_chat]
         if st.session_state.get("chat_attached_img") is not None:
             payload.append(st.session_state["chat_attached_img"])
-        elif send_base_img and st.session_state.get("current_image") is not None:
-            payload.append(st.session_state["current_image"])
-
-        with st.chat_message("assistant", avatar="🏛️"):
-            try:
-                with st.spinner("..."):
-                    ans = ask_ai(payload, temp=0.4)
-                st.markdown(ans)
-                st.session_state["chat_messages"].append({"role": "assistant", "content": ans})
-            except Exception as e:
-                st.error(str(e))
-
-
-# ==========================================
-# СТРАНИЦА 3: СПРАВОЧНИК НОРМ
-# ==========================================
-elif selected_page == t["pages"][2]:
-    render_hero(
-        "📐 ҚНжЕ / ҚР ЕЖ нормалар анықтамалығы" if lang == "Қазақша" else "📐 Шпаргалка норм СНиП / ҚНжЕ / ҚР ЕЖ",
-        "2-курс студенттеріне арналған негізгі өлшемдер." if lang == "Қазақша" else "Базовые ориентиры для студентов 2 курса.",
-    )
-    with st.container(border=True):
-        if lang == "Қазақша":
-            st.markdown(
-                "| Элемент | Ұсынылатын өлшем |\n"
-                "| :--- | :--- |\n"
-                "| Кіреберіс дәліз | **1400–1500 мм** |\n"
-                "| Пәтер дәлізі | **1000–1200 мм** |\n"
-                "| Бөлме есігі | **800–900 мм** |\n"
-                "| Санузел есігі (сыртқа ашылады) | **600–700 мм** |\n"
-                "| Баспалдақ маршы | **900–1000 мм** |"
-            )
-        else:
-            st.markdown(
-                "| Элемент | Рекомендуемый минимум |\n"
-                "| :--- | :--- |\n"
-                "| Прихожая | **1400–1500 мм** |\n"
-                "| Коридор | **1000–1200 мм** |\n"
-                "| Межкомнатная дверь | **800–900 мм** |\n"
-                "| Дверь санузла (наружу) | **600–700 мм** |\n"
-                "| Лестничный марш | **900–1000 мм** |"
-            )
+        elif send_base_img and st.session_state.get("current_image
