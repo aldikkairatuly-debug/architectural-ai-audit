@@ -128,8 +128,7 @@ if not st.session_state["user"]:
     if st.button("Войти как гость / Қонақ ретінде кіру"):
         st.session_state["user"] = "Гость"
         st.rerun()
-    st.stop()
-    out_lang = "казахском" if lang == "Қазақша" else "русском"
+    st.stop()out_lang = "казахском" if lang == "Қазақша" else "русском"
 
 if page.startswith("Аудит"):
     st.title("🏛️ Экспресс-аудит планировки")
