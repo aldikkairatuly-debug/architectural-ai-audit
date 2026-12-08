@@ -131,6 +131,8 @@ st.session_state.setdefault("auth_user", None)
 st.session_state.setdefault("chat_messages", [])
 st.session_state.setdefault("done_keys", set())
 st.session_state.setdefault("running", False)
+st.session_state.setdefault("btn_locked", False)
+st.session_state.setdefault("active_key", None)
 
 
 @st.cache_resource
@@ -540,19 +542,33 @@ if selected_page == t["pages"][0]:
                 st.image(image, caption=t["uploaded_caption"], use_container_width=True)
 
             check_key = f"{img_sig}_{object_type}_{focus_area}_{lang}" if img_sig else None
+
+            if check_key is not None and st.session_state["active_key"] not in (None, check_key):
+                st.session_state["btn_locked"] = False
+
             already_done = (
                 check_key is not None
                 and check_key in st.session_state["done_keys"]
                 and "audit_report" in st.session_state
             )
-            is_disabled = (image is None) or already_done or st.session_state["running"]
+
+            is_disabled = (
+                (image is None)
+                or already_done
+                or st.session_state["running"]
+                or st.session_state["btn_locked"]
+            )
 
             if already_done:
                 btn_label = t["btn_done"]
-            elif st.session_state["running"]:
+            elif st.session_state["running"] or st.session_state["btn_locked"]:
                 btn_label = t["btn_running"]
             else:
                 btn_label = t["btn_run"]
+
+            def _lock_btn():
+                st.session_state["btn_locked"] = True
+                st.session_state["active_key"] = check_key
 
             analyze_clicked = st.button(
                 btn_label,
@@ -560,6 +576,7 @@ if selected_page == t["pages"][0]:
                 use_container_width=True,
                 disabled=is_disabled,
                 key="check_plan_btn",
+                on_click=_lock_btn,
             )
 
     with col2:
@@ -597,6 +614,7 @@ if selected_page == t["pages"][0]:
                         st.rerun()
                     except Exception as e:
                         st.session_state["running"] = False
+                        st.session_state["btn_locked"] = False
                         status.update(label="Ошибка / Қате", state="error", expanded=True)
                         st.warning(str(e))
 
