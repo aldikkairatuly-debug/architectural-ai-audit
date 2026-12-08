@@ -10,6 +10,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 MODEL = "gemini-3.8-flash"
+FALLBACK_MODELS = ("gemini-2.5-flash",)
 
 st.set_page_config(
     page_title="Architectural AI Audit | ArchiTech Studio",
@@ -98,11 +99,20 @@ st.markdown(
 
 
 def get_api_keys() -> list[str]:
-    found = []
+    found: list[str] = []
     for key_name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-        val = (st.secrets.get(key_name) if hasattr(st, "secrets") else None) or os.getenv(key_name)
-        if val and val.strip() and val.strip() not in found:
-            found.append(val.strip())
+        val = None
+        try:
+            if hasattr(st, "secrets") and key_name in st.secrets:
+                val = st.secrets[key_name]
+        except Exception:
+            val = None
+        if not val:
+            val = os.getenv(key_name)
+        if val:
+            cleaned = str(val).strip()
+            if cleaned and cleaned not in found:
+                found.append(cleaned)
     return found
 
 
@@ -146,8 +156,11 @@ st.session_state.setdefault("btn_locked", False)
 st.session_state.setdefault("active_key", None)
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("plan_sig", None)
+st.session_state.setdefault("plan_meta", None)
 st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_timestamp", "")
+st.session_state.setdefault("last_key_used", 0)
+st.session_state.setdefault("last_model_used", MODEL)
 
 
 @st.cache_resource
@@ -196,56 +209,90 @@ def process_uploaded_bytes(raw_bytes: bytes, max_side: int = 768) -> tuple[Image
 def _is_retryable_error(err: Exception) -> bool:
     if isinstance(err, genai_errors.ServerError):
         return True
+    code = getattr(err, "code", None)
+    if code in (500, 502, 503, 504):
+        return True
     msg = str(err).upper()
     return any(
-        code in msg
-        for code in ("503", "500", "502", "504", "UNAVAILABLE", "OVERLOADED")
+        token in msg
+        for token in ("503", "500", "502", "504", "UNAVAILABLE", "OVERLOADED", "HIGH DEMAND")
     )
 
 
 def _is_quota_error(err: Exception) -> bool:
+    code = getattr(err, "code", None)
+    if code == 429:
+        return True
     msg = str(err).upper()
-    return "429" in msg or "RESOURCE_EXHAUSTED" in msg
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
 
 
-def ask_ai(contents: list, temp: float = 0.25) -> str:
+def ask_ai(contents: list, temp: float = 0.25, allow_model_fallback: bool = True) -> str:
     if not API_KEYS:
         raise RuntimeError("Добавьте GEMINI_API_KEY в Secrets приложения.")
 
-    last_err = None
-    quota_hit = False
+    models_to_try = [MODEL]
+    if allow_model_fallback:
+        for fm in FALLBACK_MODELS:
+            if fm not in models_to_try:
+                models_to_try.append(fm)
 
-    for key in API_KEYS:
-        client = get_client(key)
-        for attempt in range(2):
-            try:
-                resp = client.models.generate_content(
-                    model=MODEL,
-                    contents=contents,
-                    config=types.GenerateContentConfig(temperature=temp),
-                )
-                text = (getattr(resp, "text", None) or "").strip()
-                if text:
-                    return text
-                raise RuntimeError("Модель вернула пустой ответ.")
-            except Exception as e:
-                last_err = e
-                if _is_quota_error(e):
-                    quota_hit = True
-                    break
-                if _is_retryable_error(e) and attempt == 0:
-                    time.sleep(0.25)
-                    continue
-                raise RuntimeError(f"Ошибка запроса к ИИ: {e}")
+    last_err: Exception | None = None
+    quota_hit = False
+    overload_hit = False
+
+    # Начинаем со стартового ключа, сохраняя порядок всех доступных ключей
+    start_idx = st.session_state.get("last_key_used", 0)
+    if start_idx < 1 or start_idx > len(API_KEYS):
+        start_idx = 0
+    else:
+        start_idx = start_idx - 1
+
+    ordered_keys = API_KEYS[start_idx:] + API_KEYS[:start_idx]
+
+    for current_model in models_to_try:
+        for offset, key in enumerate(ordered_keys):
+            real_key_num = ((start_idx + offset) % len(API_KEYS)) + 1
+            client = get_client(key)
+            for attempt in range(2):
+                try:
+                    resp = client.models.generate_content(
+                        model=current_model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(temperature=temp),
+                    )
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if text:
+                        st.session_state["last_key_used"] = real_key_num
+                        st.session_state["last_model_used"] = current_model
+                        return text
+                    raise RuntimeError("Модель вернула пустой ответ.")
+                except Exception as e:
+                    last_err = e
+                    if _is_quota_error(e):
+                        quota_hit = True
+                        # Переключаемся на следующий API-ключ
+                        break
+                    if _is_retryable_error(e):
+                        overload_hit = True
+                        if attempt == 0:
+                            time.sleep(1.5)
+                            continue
+                        # После повтора пробуем следующий ключ или модель
+                        break
+                    raise RuntimeError(f"Ошибка запроса к ИИ: {e}")
 
     if quota_hit:
         raise RuntimeError(
-            "Исчерпан лимит запросов (429 RESOURCE_EXHAUSTED) по текущему API-ключу. "
-            "Добавьте резервный ключ в Secrets или повторите позже."
+            "Исчерпан лимит запросов (429 RESOURCE_EXHAUSTED) по доступным ключам. "
+            "Добавьте резервный ключ с другого аккаунта в .streamlit/secrets.toml или повторите позже."
         )
-    raise RuntimeError(
-        f"Сервер ИИ временно перегружен ({type(last_err).__name__}). Повторите через несколько секунд."
-    )
+    if overload_hit:
+        raise RuntimeError(
+            f"503 UNAVAILABLE — модель временно перегружена ({type(last_err).__name__}). "
+            "Подождите 1–2 минуты и повторите запрос."
+        )
+    raise RuntimeError(f"Ошибка запроса к ИИ: {last_err}")
 
 
 TEXTS = {
@@ -283,7 +330,7 @@ TEXTS = {
         "spinner_audit": "ИИ анализирует планировку...",
         "download_txt": "📥 Скачать (.txt)",
         "download_md": "📄 Скачать (.md)",
-        "no_key": "Добавьте `GEMINI_API_KEY` в Secrets приложения.",
+        "no_key": "Добавьте `GEMINI_API_KEY` в `.streamlit/secrets.toml` или Secrets приложения.",
         "no_file": "Загрузите изображение планировки слева, чтобы начать аудит.",
         "q_low_res": "Низкое разрешение (< 400 px).",
         "q_too_dark": "Снимок темноват — лучше переснять при лучшем освещении.",
@@ -356,7 +403,7 @@ TEXTS = {
         "spinner_audit": "ЖИ жоспарлауды талдап жатыр...",
         "download_txt": "📥 Жүктеу (.txt)",
         "download_md": "📄 Жүктеу (.md)",
-        "no_key": "Secrets бөліміне `GEMINI_API_KEY` қосыңыз.",
+        "no_key": "`.streamlit/secrets.toml` немесе Secrets бөліміне `GEMINI_API_KEY` қосыңыз.",
         "no_file": "Бастау үшін сол жақтан жоспар суретін жүктеңіз.",
         "q_low_res": "Ажыратымдылық төмен (< 400 px).",
         "q_too_dark": "Сурет күңгірттеу — жарық жерде қайта түсіріңіз.",
@@ -406,6 +453,7 @@ with st.sidebar:
         st.markdown("---")
         st.markdown(f"**👤 {u['name']}**")
         st.caption(u["role"])
+        st.caption(f"API ключей загружено: {len(API_KEYS)}")
         if st.button(t["logout_btn"], use_container_width=True):
             st.session_state["auth_user"] = None
             st.rerun()
