@@ -6,8 +6,8 @@ from google import genai
 from google.genai import types
 
 MODELS_TO_TRY = [
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
 ]
 
 # Настройка страницы
@@ -166,9 +166,12 @@ with col2:
                             break
                         except Exception as e:
                             last_error = e
-                            if "503" in str(e) or "UNAVAILABLE" in str(e):
+                            err_str = str(e)
+                            if "503" in err_str or "UNAVAILABLE" in err_str:
                                 time.sleep(2)
                                 continue
+                            if "404" in err_str or "NOT_FOUND" in err_str:
+                                break
                             raise
                     if response is not None:
                         break
