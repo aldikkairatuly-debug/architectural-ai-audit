@@ -5,6 +5,7 @@ import time
 from PIL import Image
 import streamlit as st
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 MODEL = "gemini-3.8-flash"
@@ -28,28 +29,39 @@ def fit_img(img: Image.Image, size: int = 900) -> Image.Image:
     return im
 
 
+def _is_retryable_error(err: Exception) -> bool:
+    if isinstance(err, genai_errors.ServerError):
+        return True
+    msg = str(err).upper()
+    return any(code in msg for code in ("503", "429", "500", "502", "504", "UNAVAILABLE", "OVERLOADED"))
+
+
 def ask_once(contents: list, temp: float = 0.3) -> str:
     client = get_client(api_key)
-    for i in range(2):
+    last_err = None
+    for attempt in range(3):
         try:
             r = client.models.generate_content(
                 model=MODEL,
                 contents=contents,
                 config=types.GenerateContentConfig(temperature=temp),
             )
-            if r.text:
+            if getattr(r, "text", None) and r.text.strip():
                 return r.text.strip()
+            raise RuntimeError("Пустой ответ от модели.")
         except Exception as e:
-            if i == 0 and any(x in str(e) for x in ("503", "429", "UNAVAILABLE")):
-                time.sleep(0.8)
+            last_err = e
+            if _is_retryable_error(e) and attempt < 2:
+                time.sleep(1.2 * (attempt + 1))
                 continue
-            raise
-    raise RuntimeError("Сервер временно перегружен.")
+            break
+    raise RuntimeError(f"Сервер ИИ временно не отвечает ({type(last_err).__name__}). Повторите через несколько секунд.")
 
 
 def stream_reply(contents: list):
     client = get_client(api_key)
-    for i in range(2):
+    last_err = None
+    for attempt in range(3):
         try:
             got = False
             for ch in client.models.generate_content_stream(
@@ -57,17 +69,19 @@ def stream_reply(contents: list):
                 contents=contents,
                 config=types.GenerateContentConfig(temperature=0.4),
             ):
-                if ch.text:
+                if getattr(ch, "text", None):
                     got = True
                     yield ch.text
             if got:
                 return
+            raise RuntimeError("Пустой поток ответа.")
         except Exception as e:
-            if i == 0 and any(x in str(e) for x in ("503", "429", "UNAVAILABLE")):
-                time.sleep(0.8)
+            last_err = e
+            if _is_retryable_error(e) and attempt < 2:
+                time.sleep(1.2 * (attempt + 1))
                 continue
-            raise
-    raise RuntimeError("Сервер временно перегружен.")
+            break
+    raise RuntimeError(f"Сервер ИИ временно не отвечает ({type(last_err).__name__}). Повторите через несколько секунд.")
 
 
 pw_hash = lambda p: hashlib.sha256(p.encode()).hexdigest()
@@ -143,9 +157,12 @@ if page.startswith("Аудит"):
                 f"Объект: {obj}. Дай краткий разбор: 1) что на плане, 2) ошибки и нормы, 3) советы, 4) чего не хватает."
             )
             with st.spinner("Анализ..."):
-                st.session_state["report"] = ask_once([prompt, fit_img(img, 1024)], temp=0.25)
-                st.session_state["done_keys"].add(key)
-            st.rerun()
+                try:
+                    st.session_state["report"] = ask_once([prompt, fit_img(img, 1024)], temp=0.25)
+                    st.session_state["done_keys"].add(key)
+                    st.rerun()
+                except RuntimeError as e:
+                    st.warning(str(e))
         if "report" in st.session_state:
             st.markdown(st.session_state["report"])
             st.download_button("Скачать .txt", st.session_state["report"].encode(), "audit.txt")
@@ -167,8 +184,11 @@ elif page.startswith("ИИ-чат"):
         ctx = st.session_state.get("report", "")[:1000]
         sys_p = f"Ты ИИ-ассистент архитектора (нормы РК). Отвечай кратко и по делу на {out_lang} языке.\nАудит: {ctx}\nДиалог:\n{hist}"
         with st.chat_message("assistant"):
-            ans = st.write_stream(stream_reply([sys_p]))
-            st.session_state["chat"].append({"role": "assistant", "text": ans})
+            try:
+                ans = st.write_stream(stream_reply([sys_p]))
+                st.session_state["chat"].append({"role": "assistant", "text": ans})
+            except RuntimeError as e:
+                st.warning(str(e))
 
 else:
     st.title("📐 Нормы ҚНжЕ / ҚР ЕЖ")
