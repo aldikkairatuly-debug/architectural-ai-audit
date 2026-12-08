@@ -140,10 +140,10 @@ def get_client(key: str) -> genai.Client:
     return genai.Client(api_key=key)
 
 
-def fit_img(pil_img: Image.Image, max_side: int = 1024) -> Image.Image:
+def fit_img(pil_img: Image.Image, max_side: int = 768) -> Image.Image:
     img_copy = pil_img.convert("RGB")
     if max(img_copy.size) > max_side:
-        img_copy.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        img_copy.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
     return img_copy
 
 
@@ -184,13 +184,13 @@ def _is_retryable_error(err: Exception) -> bool:
 def ask_once(contents: list, temp: float = 0.25, status_container=None, lang: str = "Русский") -> str:
     client = get_client(api_key)
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            if status_container is not None:
+            if status_container is not None and attempt > 0:
                 msg = (
-                    f"• Сызбаны талдау (әрекет {attempt + 1}/3)..."
+                    "• Сервер жүктемелі, қайта сұрау..."
                     if lang == "Қазақша"
-                    else f"• Анализ чертежа (попытка {attempt + 1}/3)..."
+                    else "• Сервер перегружен, быстрый повтор..."
                 )
                 status_container.write(msg)
             resp = client.models.generate_content(
@@ -203,8 +203,8 @@ def ask_once(contents: list, temp: float = 0.25, status_container=None, lang: st
             raise RuntimeError("Пустой ответ от модели.")
         except Exception as e:
             last_err = e
-            if _is_retryable_error(e) and attempt < 2:
-                time.sleep(1.0 * (attempt + 1))
+            if _is_retryable_error(e) and attempt == 0:
+                time.sleep(0.3)
                 continue
             break
     raise RuntimeError(
@@ -215,7 +215,7 @@ def ask_once(contents: list, temp: float = 0.25, status_container=None, lang: st
 def stream_reply(contents: list, temp: float = 0.4):
     client = get_client(api_key)
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             got = False
             for chunk in client.models.generate_content_stream(
@@ -232,8 +232,8 @@ def stream_reply(contents: list, temp: float = 0.4):
             raise RuntimeError("Пустой поток ответа от модели.")
         except Exception as e:
             last_err = e
-            if _is_retryable_error(e) and attempt < 2:
-                time.sleep(1.0 * (attempt + 1))
+            if _is_retryable_error(e) and attempt == 0:
+                time.sleep(0.3)
                 continue
             break
     raise RuntimeError(
@@ -518,7 +518,7 @@ if selected_page == t["pages"][0]:
                 img_sig = hashlib.md5(raw_bytes).hexdigest()
                 st.session_state["plan_sig"] = img_sig
                 image = Image.open(io.BytesIO(raw_bytes))
-                st.session_state["current_image"] = fit_img(image, max_side=1024)
+                st.session_state["current_image"] = fit_img(image, max_side=768)
                 q = analyze_image_quality(image)
                 st.image(
                     image,
@@ -564,204 +564,4 @@ if selected_page == t["pages"][0]:
             elif st.session_state["running"] or st.session_state["btn_locked"]:
                 btn_label = t["btn_running"]
             else:
-                btn_label = t["btn_run"]
-
-            def _lock_btn():
-                st.session_state["btn_locked"] = True
-                st.session_state["active_key"] = check_key
-
-            analyze_clicked = st.button(
-                btn_label,
-                type="primary",
-                use_container_width=True,
-                disabled=is_disabled,
-                key="check_plan_btn",
-                on_click=_lock_btn,
-            )
-
-    with col2:
-        with st.container(border=True):
-            st.subheader(t["step2"])
-            if analyze_clicked and image is not None and not already_done and not st.session_state["running"]:
-                st.session_state["running"] = True
-                out_lang = "казахском" if lang == "Қазақша" else "русском"
-                prompt = (
-                    f"Ты — эксперт-архитектор и специалист по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ). "
-                    f"Проведи экспресс-аудит планировки. Тип объекта: {object_type}. Фокус: {focus_area}. "
-                    f"Язык ответа: строго на {out_lang} языке.\n"
-                    "Структура ответа строго из 4 блоков:\n"
-                    "1. Краткое описание увиденной планировки.\n"
-                    "2. Потенциальные ошибки и замечания по эргономике и нормам (СНиП / ҚНжЕ / ҚР ЕЖ).\n"
-                    "3. Конкретные рекомендации по улучшению планировки.\n"
-                    "4. Чего не хватает на чертеже для точного заключения.\n"
-                    "Не выдумывай точные размеры, если они не подписаны на чертеже."
-                )
-                with st.status(t["status_running"], expanded=True) as status:
-                    status.write(f"• {t['status_connect']}")
-                    try:
-                        report = ask_once(
-                            [prompt, fit_img(image, max_side=1280)],
-                            temp=0.25,
-                            status_container=status,
-                            lang=lang,
-                        )
-                        st.session_state["audit_report"] = report
-                        st.session_state["audit_timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        if check_key is not None:
-                            st.session_state["done_keys"].add(check_key)
-                        status.update(label=t["status_done"], state="complete", expanded=False)
-                        st.session_state["running"] = False
-                        st.rerun()
-                    except Exception as e:
-                        st.session_state["running"] = False
-                        st.session_state["btn_locked"] = False
-                        status.update(label="Ошибка / Қате", state="error", expanded=True)
-                        st.warning(str(e))
-
-            if "audit_report" in st.session_state:
-                st.markdown(st.session_state["audit_report"])
-                st.markdown("---")
-                md_doc = (
-                    f"# Architectural AI Audit — Отчёт\n"
-                    f"- **Пользователь:** {st.session_state['auth_user']['name']}\n"
-                    f"- **Дата:** {st.session_state.get('audit_timestamp', '')}\n\n---\n\n"
-                    f"{st.session_state['audit_report']}"
-                )
-                c_a, c_b = st.columns(2)
-                c_a.download_button(
-                    t["download_txt"],
-                    st.session_state["audit_report"].encode("utf-8"),
-                    "report.txt",
-                    "text/plain",
-                    use_container_width=True,
-                )
-                c_b.download_button(
-                    t["download_md"],
-                    md_doc.encode("utf-8"),
-                    "report.md",
-                    "text/markdown",
-                    use_container_width=True,
-                )
-            elif image is None:
-                st.info(t["no_file"])
-
-
-# ==========================================
-# СТРАНИЦА 2: ИИ-АССИСТЕНТ
-# ==========================================
-elif selected_page == t["pages"][1]:
-    render_hero(f"💬 {t['chat_title']}", t["chat_subtitle"])
-    with st.container(border=True):
-        tc1, tc2 = st.columns([3.5, 1])
-        with tc1:
-            has_context = (
-                st.session_state.get("audit_report") is not None
-                or st.session_state.get("current_image") is not None
-            )
-            if has_context:
-                st.info(t["chat_context_on"])
-            else:
-                st.caption(t["chat_context_off"])
-        with tc2:
-            if st.button(t["chat_clear"], use_container_width=True):
-                st.session_state["chat_messages"] = []
-                st.rerun()
-
-        send_base_img = False
-        if st.session_state.get("current_image") is not None:
-            send_base_img = st.checkbox(
-                t["chat_use_image"],
-                value=(st.session_state.get("audit_report") is None),
-            )
-
-        st.caption(t["quick_prompts_label"])
-        q_cols = st.columns(2)
-        quick_msg = None
-        for i, q_txt in enumerate(t["quick_prompts"]):
-            if q_cols[i % 2].button(q_txt, key=f"qp_{i}", use_container_width=True):
-                quick_msg = q_txt
-
-        chat_pil_img = None
-        with st.expander(f"📎 {t['chat_attach']}", expanded=False):
-            c_up = st.file_uploader(
-                t["chat_attach"],
-                type=["png", "jpg", "jpeg"],
-                key="chat_img_up",
-                label_visibility="collapsed",
-            )
-            if c_up is not None:
-                chat_pil_img = fit_img(Image.open(io.BytesIO(c_up.getvalue())), max_side=1024)
-                st.image(chat_pil_img, width=220)
-
-    st.markdown("")
-    for m in st.session_state["chat_messages"]:
-        with st.chat_message(m["role"], avatar="🧑‍🎓" if m["role"] == "user" else "🏛️"):
-            st.markdown(m["content"])
-
-    typed_msg = st.chat_input(t["chat_placeholder"])
-    msg_to_send = typed_msg or quick_msg
-    if msg_to_send:
-        out_lang = "казахском" if lang == "Қазақша" else "русском"
-        st.session_state["chat_messages"].append({"role": "user", "content": msg_to_send})
-        with st.chat_message("user", avatar="🧑‍🎓"):
-            st.markdown(msg_to_send)
-
-        hist = "\n".join(
-            [
-                f"{'Пользователь' if x['role'] == 'user' else 'Ассистент'}: {x['content']}"
-                for x in st.session_state["chat_messages"][-4:]
-            ]
-        )
-        aud_ctx = (
-            f"\nОтчёт аудита:\n{st.session_state['audit_report'][:1000]}\n"
-            if st.session_state.get("audit_report")
-            else ""
-        )
-        sys_chat = (
-            f"Ты — быстрый ИИ-ассистент архитектора (нормы РК: СНиП, ҚНжЕ, ҚР ЕЖ). "
-            f"Отвечай строго на {out_lang} языке, кратко и по делу.{aud_ctx}\n"
-            f"История:\n{hist}\nВопрос: {msg_to_send}"
-        )
-        payload = [sys_chat]
-        if chat_pil_img is not None:
-            payload.append(chat_pil_img)
-        elif send_base_img and st.session_state.get("current_image") is not None:
-            payload.append(st.session_state["current_image"])
-
-        with st.chat_message("assistant", avatar="🏛️"):
-            try:
-                ans = st.write_stream(stream_reply(payload, temp=0.4))
-                st.session_state["chat_messages"].append({"role": "assistant", "content": ans})
-            except Exception as e:
-                st.warning(str(e))
-
-
-# ==========================================
-# СТРАНИЦА 3: СПРАВОЧНИК НОРМ
-# ==========================================
-elif selected_page == t["pages"][2]:
-    render_hero(
-        "📐 ҚНжЕ / ҚР ЕЖ нормалар анықтамалығы" if lang == "Қазақша" else "📐 Шпаргалка норм СНиП / ҚНжЕ / ҚР ЕЖ",
-        "2-курс студенттеріне арналған негізгі өлшемдер." if lang == "Қазақша" else "Базовые ориентиры для студентов 2 курса.",
-    )
-    with st.container(border=True):
-        if lang == "Қазақша":
-            st.markdown(
-                "| Элемент | Ұсынылатын өлшем |\n"
-                "| :--- | :--- |\n"
-                "| Кіреберіс дәліз | **1400–1500 мм** |\n"
-                "| Пәтер дәлізі | **1000–1200 мм** |\n"
-                "| Бөлме есігі | **800–900 мм** |\n"
-                "| Санузел есігі (сыртқа ашылады) | **600–700 мм** |\n"
-                "| Баспалдақ маршы | **900–1000 мм** |"
-            )
-        else:
-            st.markdown(
-                "| Элемент | Рекомендуемый минимум |\n"
-                "| :--- | :--- |\n"
-                "| Прихожая | **1400–1500 мм** |\n"
-                "| Коридор | **1000–1200 мм** |\n"
-                "| Межкомнатная дверь | **800–900 мм** |\n"
-                "| Дверь санузла (наружу) | **600–700 мм** |\n"
-                "| Лестничный марш | **900–1000 мм** |"
-            )
+                btn_label = t["btn_run
