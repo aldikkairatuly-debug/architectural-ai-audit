@@ -376,6 +376,130 @@ with tab_audit:
                 st.error("Сначала загрузите изображение планировки.")
             else:
                 out_lang = "казахском" if lang == "Қазақша" else "русском"
-                prompt = (
-                    f"Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам "
-                    f"Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ
+                prompt = f"""Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ), специализирующийся на анализе планировочных решений, эргономике, функциональном зонировании и сценариях повседневного использования пространства.
+Язык ответа: {out_lang}.
+Тип объекта / помещения: {object_type}.
+Фокус проверки: {focus_area}.
+
+Проведи подробный, но структурный и не затянутый разбор приложенного чертежа, эскиза или планировки. Опирайся только на то, что реально видно на изображении и указано в параметрах.
+
+Сформируй ответ в 4 чётких разделах:
+1. Что изображено на плане и общая логика пространства: опиши зоны, помещения, перегородки, проёмы, мебель, потоки движения и зонирование (приватные, общие и хозяйственно-технические зоны).
+2. Потенциальные ошибки, узкие места и вопросы к нормам РК (СНиП / ҚНжЕ / ҚР ЕЖ): укажи эргономические риски, узкие проходы, конфликт открывания дверей, доступ к санузлу/кухне, мокрые и инженерные зоны, освещённость/инсоляцию и безопасность/эвакуацию.
+3. Конкретные рекомендации по улучшению: дай практичные архитектурно-планировочные решения по перераспределению зон, эргономике, проходам и выдели приоритетные шаги.
+4. Каких данных и размеров не хватает для точной проверки: перечисли недостающие размеры в мм/см, площади, отметки высот, расположение стояков/вентиляции/несущих конструкций и стороны света.
+
+Жёсткие правила: не выдумывай точные размеры, площади, расстояния и градусы, если они не подписаны на плане; если элемент на чертеже неразборчив или спорный — прямо напиши об этом вместо догадок; пиши по делу, без лишней воды и пустых вступлений."""
+                with st.spinner("Анализируем планировку..."):
+                    try:
+                        report, key_num, model_used = ask_ai(
+                            [prompt, st.session_state["current_image"]], temp=0.25
+                        )
+                        st.session_state["audit_report"] = report
+                        st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
+                        st.session_state["audit_completed"] = True
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+        if st.session_state["audit_report"]:
+            if st.session_state["audit_badge"]:
+                st.caption(st.session_state["audit_badge"])
+            st.markdown(st.session_state["audit_report"])
+            stamp = datetime.now().strftime("%Y%m%d_%H%M")
+            st.download_button(
+                "📥 Скачать отчёт (.txt)",
+                data=st.session_state["audit_report"],
+                file_name=f"audit_report_{stamp}.txt",
+                mime="text/plain",
+                key="download_report_btn",
+            )
+        else:
+            st.info("Загрузите чертёж слева и нажмите «Запустить анализ планировки».")
+
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ==========================================
+# ВКЛАДКА 2: ИИ-АССИСТЕНТ
+# ==========================================
+with tab_chat:
+    st.markdown('<div class="result-card">', unsafe_allow_html=True)
+    st.subheader("💬 ИИ-ассистент архитектора")
+
+    for m in st.session_state["chat_messages"]:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+
+    send_base_img = st.checkbox(
+        "Прикладывать текущий план из аудита к вопросам в чате",
+        value=False,
+    )
+    chat_img_file = st.file_uploader(
+        "Дополнительное фото/схема для чата (необязательно)",
+        type=["png", "jpg", "jpeg"],
+        key="chat_uploader",
+    )
+    if chat_img_file is not None:
+        c_img, _, _ = prepare_image(chat_img_file, max_side=640)
+        st.session_state["chat_attached_img"] = c_img
+
+    user_msg = st.chat_input("Задайте вопрос по нормам РК или планировке...")
+    if user_msg:
+        st.session_state["chat_messages"].append({"role": "user", "content": user_msg})
+        with st.chat_message("user"):
+            st.markdown(user_msg)
+
+        out_lang = "казахском" if lang == "Қазақша" else "русском"
+        recent_hist = "\n".join(
+            f"{item['role']}: {item['content'][:220]}"
+            for item in st.session_state["chat_messages"][-5:]
+        )
+        aud_ctx = (
+            f"\nКонтекст текущего аудита:\n{st.session_state['audit_report'][:500]}"
+            if st.session_state["audit_report"]
+            else "\nКонтекст текущего аудита: нет."
+        )
+
+        sys_chat = f"""Ты — ИИ-ассистент архитектора и эксперт по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ).
+Язык ответа: {out_lang}.
+Помогай разбирать планировочные решения, эргономику, инженерно-планировочную логику и нормы РК. Отвечай ясно, структурированно и по делу, без лишней воды. Если не хватает размеров, площадей или исходных данных — не выдумывай их, а прямо укажи, какие данные нужны.{aud_ctx}
+Недавняя история диалога:
+{recent_hist}
+Вопрос пользователя: {user_msg}"""
+
+        payload: list = [sys_chat]
+        if st.session_state["chat_attached_img"] is not None:
+            payload.append(st.session_state["chat_attached_img"])
+        elif send_base_img and st.session_state.get("current_image") is not None:
+            payload.append(st.session_state["current_image"])
+
+        with st.chat_message("assistant"):
+            with st.spinner("Готовим ответ..."):
+                try:
+                    reply, key_num, model_used = ask_ai(payload, temp=0.4)
+                    st.markdown(reply)
+                    st.caption(f"Модель: {model_used} • Ключ #{key_num}")
+                    st.session_state["chat_messages"].append({"role": "assistant", "content": reply})
+                except Exception as exc:
+                    st.error(str(exc))
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+# ==========================================
+# ВКЛАДКА 3: ШПАРГАЛКА НОРМ РК
+# ==========================================
+with tab_norms:
+    st.markdown('<div class="result-card">', unsafe_allow_html=True)
+    st.subheader("📐 Ориентиры эргономики и норм РК (СНиП / ҚНжЕ / ҚР ЕЖ)")
+    st.table(
+        [
+            {"Элемент": "Прихожая", "Ориентир": "1400–1500 мм"},
+            {"Элемент": "Коридор", "Ориентир": "1000–1200 мм"},
+            {"Элемент": "Межкомнатная дверь", "Ориентир": "800–900 мм"},
+            {"Элемент": "Дверь санузла (наружу)", "Ориентир": "600–700 мм"},
+            {"Элемент": "Лестничный марш", "Ориентир": "900–1000 мм"},
+        ]
+    )
+    st.markdown("</div>", unsafe_allow_html=True)
