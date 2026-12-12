@@ -244,6 +244,15 @@ def ask_ai(contents: list, temp: float = 0.25) -> tuple[str, int, str]:
     raise RuntimeError(f"Ошибка запроса к ИИ: {last_err}")
 
 
+def lock_and_queue_audit():
+    if st.session_state.get("current_image") is None:
+        st.session_state["audit_error"] = "Сначала загрузите изображение планировки."
+        return
+    st.session_state["audit_error"] = ""
+    st.session_state["audit_completed"] = True
+    st.session_state["pending_audit"] = True
+
+
 # ==========================================
 # ИНИЦИАЛИЗАЦИЯ СОСТОЯНИЯ
 # ==========================================
@@ -251,7 +260,9 @@ st.session_state.setdefault("active_key_idx", 0)
 st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_meta", None)
 st.session_state.setdefault("audit_badge", "")
+st.session_state.setdefault("audit_error", "")
 st.session_state.setdefault("audit_completed", False)
+st.session_state.setdefault("pending_audit", False)
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("current_hash", "")
 st.session_state.setdefault("chat_messages", [])
@@ -278,7 +289,9 @@ with st.sidebar:
         st.session_state["audit_report"] = ""
         st.session_state["audit_meta"] = None
         st.session_state["audit_badge"] = ""
+        st.session_state["audit_error"] = ""
         st.session_state["audit_completed"] = False
+        st.session_state["pending_audit"] = False
         st.session_state["chat_messages"] = []
         st.session_state["chat_attached_img"] = None
         st.rerun()
@@ -341,7 +354,9 @@ with tab_audit:
                 st.session_state["audit_meta"] = meta
                 st.session_state["audit_report"] = ""
                 st.session_state["audit_badge"] = ""
+                st.session_state["audit_error"] = ""
                 st.session_state["audit_completed"] = False
+                st.session_state["pending_audit"] = False
 
             st.image(st.session_state["current_image"], caption="Подготовленный план", use_container_width=True)
 
@@ -353,17 +368,23 @@ with tab_audit:
             if meta["warnings"]:
                 st.caption("Особенности снимка: " + ", ".join(meta["warnings"]))
 
-        already_done = bool(st.session_state.get("audit_completed", False))
+        is_locked = bool(st.session_state.get("audit_completed", False)) or bool(
+            st.session_state.get("pending_audit", False)
+        )
+        if st.session_state.get("pending_audit", False):
+            btn_label = "⏳ Анализ запущен..."
+        elif st.session_state.get("audit_completed", False):
+            btn_label = "✅ Аудит выполнен"
+        else:
+            btn_label = "🚀 Запустить анализ планировки"
 
-        run_btn = st.button(
-            "✅ Аудит выполнен" if already_done else "🚀 Запустить анализ планировки",
+        st.button(
+            btn_label,
             key="run_audit_btn",
             type="primary",
-            disabled=already_done,
+            disabled=is_locked,
+            on_click=lock_and_queue_audit,
             use_container_width=True,
-        )
-        st.caption(
-            f"Статус аудита: {'выполнено (кнопка заблокирована)' if already_done else 'ожидание запуска'}"
         )
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -371,12 +392,12 @@ with tab_audit:
         st.markdown('<div class="result-card">', unsafe_allow_html=True)
         st.subheader("2. Экспертное заключение ИИ")
 
-        if run_btn and not already_done:
-            if st.session_state["current_image"] is None:
-                st.error("Сначала загрузите изображение планировки.")
-            else:
-                out_lang = "казахском" if lang == "Қазақша" else "русском"
-                prompt = f"""Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ), специализирующийся на анализе планировочных решений, эргономике, функциональном зонировании и сценариях повседневного использования пространства.
+        if st.session_state.get("audit_error"):
+            st.error(st.session_state["audit_error"])
+
+        if st.session_state.get("pending_audit", False):
+            out_lang = "казахском" if lang == "Қазақша" else "русском"
+            prompt = f"""Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ), специализирующийся на анализе планировочных решений, эргономике, функциональном зонировании и сценариях повседневного использования пространства.
 Язык ответа: {out_lang}.
 Тип объекта / помещения: {object_type}.
 Фокус проверки: {focus_area}.
@@ -390,17 +411,20 @@ with tab_audit:
 4. Каких данных и размеров не хватает для точной проверки: перечисли недостающие размеры в мм/см, площади, отметки высот, расположение стояков/вентиляции/несущих конструкций и стороны света.
 
 Жёсткие правила: не выдумывай точные размеры, площади, расстояния и градусы, если они не подписаны на плане; если элемент на чертеже неразборчив или спорный — прямо напиши об этом вместо догадок; пиши по делу, без лишней воды и пустых вступлений."""
-                with st.spinner("Анализируем планировку..."):
-                    try:
-                        report, key_num, model_used = ask_ai(
-                            [prompt, st.session_state["current_image"]], temp=0.25
-                        )
-                        st.session_state["audit_report"] = report
-                        st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
-                        st.session_state["audit_completed"] = True
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(str(exc))
+            with st.spinner("Анализируем планировку..."):
+                try:
+                    report, key_num, model_used = ask_ai(
+                        [prompt, st.session_state["current_image"]], temp=0.25
+                    )
+                    st.session_state["audit_report"] = report
+                    st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
+                    st.session_state["pending_audit"] = False
+                    st.rerun()
+                except Exception as exc:
+                    st.session_state["pending_audit"] = False
+                    st.session_state["audit_completed"] = False
+                    st.session_state["audit_error"] = str(exc)
+                    st.rerun()
 
         if st.session_state["audit_report"]:
             if st.session_state["audit_badge"]:
@@ -414,7 +438,7 @@ with tab_audit:
                 mime="text/plain",
                 key="download_report_btn",
             )
-        else:
+        elif not st.session_state.get("audit_error"):
             st.info("Загрузите чертёж слева и нажмите «Запустить анализ планировки».")
 
         st.markdown("</div>", unsafe_allow_html=True)
