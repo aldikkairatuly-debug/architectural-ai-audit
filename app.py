@@ -252,6 +252,7 @@ st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_meta", None)
 st.session_state.setdefault("audit_badge", "")
 st.session_state.setdefault("audited_hash", "")
+st.session_state.setdefault("is_running", False)
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("current_hash", "")
 st.session_state.setdefault("chat_messages", [])
@@ -279,6 +280,7 @@ with st.sidebar:
         st.session_state["audit_meta"] = None
         st.session_state["audit_badge"] = ""
         st.session_state["audited_hash"] = ""
+        st.session_state["is_running"] = False
         st.session_state["chat_messages"] = []
         st.session_state["chat_attached_img"] = None
         st.rerun()
@@ -353,17 +355,17 @@ with tab_audit:
             if meta["warnings"]:
                 st.caption("Особенности снимка: " + ", ".join(meta["warnings"]))
 
-        already_audited = (
+        already_done = (
             bool(st.session_state["current_hash"])
             and st.session_state["audited_hash"] == st.session_state["current_hash"]
             and bool(st.session_state["audit_report"])
         )
 
         run_btn = st.button(
-            "✅ Аудит выполнен" if already_audited else "🚀 Запустить анализ планировки",
+            "✅ Аудит выполнен" if already_done else "🚀 Запустить анализ планировки",
             key="run_audit_btn",
             type="primary",
-            disabled=already_audited,
+            disabled=already_done or st.session_state["is_running"],
             use_container_width=True,
         )
         st.markdown("</div>", unsafe_allow_html=True)
@@ -372,10 +374,11 @@ with tab_audit:
         st.markdown('<div class="result-card">', unsafe_allow_html=True)
         st.subheader("2. Экспертное заключение ИИ")
 
-        if run_btn:
+        if run_btn and not already_done and not st.session_state["is_running"]:
             if st.session_state["current_image"] is None:
                 st.error("Сначала загрузите изображение планировки.")
             else:
+                st.session_state["is_running"] = True
                 out_lang = "казахском" if lang == "Қазақша" else "русском"
                 prompt = (
                     f"Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам "
@@ -404,17 +407,18 @@ with tab_audit:
                     f"если они не подписаны на плане; если элемент на чертеже неразборчив или спорный — "
                     f"прямо напиши об этом вместо догадок; пиши по делу, без лишней воды и пустых вступлений."
                 )
-                with st.spinner("Анализируем планировку..."):
-                    try:
+                try:
+                    with st.spinner("Анализируем планировку..."):
                         report, key_num, model_used = ask_ai(
                             [prompt, st.session_state["current_image"]], temp=0.25
                         )
-                        st.session_state["audit_report"] = report
-                        st.session_state["audited_hash"] = st.session_state["current_hash"]
-                        st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(str(exc))
+                    st.session_state["audit_report"] = report
+                    st.session_state["audited_hash"] = st.session_state["current_hash"]
+                    st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
+                except Exception as exc:
+                    st.error(str(exc))
+                finally:
+                    st.session_state["is_running"] = False
 
         if st.session_state["audit_report"]:
             if st.session_state["audit_badge"]:
