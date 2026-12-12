@@ -35,8 +35,30 @@ st.markdown(
     section[data-testid="stSidebar"] {
         background: linear-gradient(180deg, #16202e 0%, #1e293b 100%);
     }
-    section[data-testid="stSidebar"] * {
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p,
+    section[data-testid="stSidebar"] .stMarkdown p {
         color: #f1f5f9 !important;
+    }
+    section[data-testid="stSidebar"] [data-baseweb="select"] div,
+    section[data-testid="stSidebar"] [data-baseweb="select"] span,
+    section[data-testid="stSidebar"] [data-baseweb="select"] svg {
+        color: #0f172a !important;
+        fill: #0f172a !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stAlert"] p {
+        color: #064e3b !important;
+    }
+    section[data-testid="stSidebar"] button {
+        background-color: #334155 !important;
+        color: #f8fafc !important;
+        border: 1px solid #475569 !important;
+    }
+    section[data-testid="stSidebar"] button:hover {
+        background-color: #475569 !important;
     }
     .hero-card {
         background: linear-gradient(135deg, #16202e 0%, #243447 60%, #2d435c 100%);
@@ -333,10 +355,28 @@ with tab_audit:
             else:
                 out_lang = "казахском" if lang == "Қазақша" else "русском"
                 prompt = (
-                    f"Эксперт-архитектор по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ). Язык: {out_lang}. "
-                    f"Объект: {object_type}. Фокус: {focus_area}. "
-                    "Кратко и по делу в 4 пунктах: 1) что на плане, 2) ошибки и нормы, "
-                    "3) улучшения, 4) чего не хватает. Размеры не выдумывай, если не указаны."
+                    f"Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам "
+                    f"Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ), специализирующийся на анализе "
+                    f"планировочных решений, эргономике и функциональном зонировании.\n"
+                    f"Язык ответа: {out_lang}.\n"
+                    f"Тип объекта / помещения: {object_type}.\n"
+                    f"Фокус проверки: {focus_area}.\n\n"
+                    f"Проведи подробный, но структурный и не затянутый разбор приложенного чертежа, "
+                    f"эскиза или планировки. Опирайся только на то, что реально видно на изображении "
+                    f"и указано в параметрах.\n\n"
+                    f"Сформируй ответ в 4 чётких разделах:\n"
+                    f"1. Что изображено на плане и общая логика пространства: опиши зоны, помещения, "
+                    f"перегородки, проёмы, мебель, потоки движения и зонирование.\n"
+                    f"2. Потенциальные ошибки, узкие места и вопросы к нормам РК (СНиП / ҚНжЕ / ҚР ЕЖ): "
+                    f"укажи эргономические риски, конфликт открывания дверей, проходы, мокрые/инженерные "
+                    f"зоны, освещённость/инсоляцию и эвакуацию/безопасность.\n"
+                    f"3. Конкретные рекомендации по улучшению: дай практичные архитектурно-планировочные "
+                    f"решения и приоритетные шаги.\n"
+                    f"4. Каких данных и размеров не хватает для точной проверки: перечисли недостающие "
+                    f"размеры, площади, отметки, стояки/вентиляцию/несущие стены, стороны света.\n\n"
+                    f"Жёсткие правила: не выдумывай точные размеры, площади, расстояния и градусы, "
+                    f"если они не подписаны на плане; если элемент неразборчив — прямо укажи это; "
+                    f"пиши по делу, без лишней воды."
                 )
                 with st.spinner("Анализируем планировку..."):
                     try:
@@ -399,15 +439,19 @@ with tab_chat:
             for item in st.session_state["chat_messages"][-5:]
         )
         aud_ctx = (
-            f"\nКонтекст аудита:\n{st.session_state['audit_report'][:500]}"
+            f"\nКонтекст текущего аудита:\n{st.session_state['audit_report'][:500]}"
             if st.session_state["audit_report"]
-            else ""
+            else "\nКонтекст текущего аудита: нет."
         )
 
         sys_chat = (
-            f"ИИ-ассистент архитектора (нормы РК: СНиП, ҚНжЕ, ҚР ЕЖ). "
-            f"Язык: {out_lang}. Отвечай кратко и по делу. Если размеров нет — уточни, какие нужны."
-            f"{aud_ctx}\nДиалог:\n{recent_hist}\nВопрос: {user_msg}"
+            f"Ты — ИИ-ассистент архитектора и эксперт по нормам РК (СНиП, ҚНжЕ, ҚР ЕЖ).\n"
+            f"Язык ответа: {out_lang}.\n"
+            f"Помогай разбирать планировочные решения, эргономику, инженерно-планировочную логику "
+            f"и нормы РК. Отвечай ясно, структурированно и по делу, без лишней воды. "
+            f"Если не хватает размеров, площадей или исходных данных — не выдумывай их, "
+            f"а прямо укажи, какие данные нужны."
+            f"{aud_ctx}\nНедавняя история диалога:\n{recent_hist}\nВопрос пользователя: {user_msg}"
         )
 
         payload: list = [sys_chat]
