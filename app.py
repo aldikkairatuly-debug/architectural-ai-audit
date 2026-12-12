@@ -1,10 +1,13 @@
+import base64
 import hashlib
 import io
+import json
 import os
 import time
 from datetime import datetime
-from PIL import Image, ImageStat
+from PIL import Image, ImageDraw, ImageStat
 import streamlit as st
+import streamlit.components.v1 as components
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -19,8 +22,74 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
+def make_pwa_icon_b64() -> str:
+    img = Image.new("RGB", (192, 192), "#16202e")
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([24, 24, 168, 168], radius=32, outline="#fbbf24", width=6)
+    draw.polygon([(96, 48), (48, 86), (144, 86)], fill="#fbbf24")
+    draw.rectangle([58, 92, 76, 144], fill="#f8fafc")
+    draw.rectangle([87, 92, 105, 144], fill="#f8fafc")
+    draw.rectangle([116, 92, 134, 144], fill="#f8fafc")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def inject_pwa_head():
+    icon_b64 = make_pwa_icon_b64()
+    manifest = {
+        "name": "ArchiTech Studio — Экспресс-аудит планировок",
+        "short_name": "ArchiTech Audit",
+        "start_url": "./",
+        "display": "standalone",
+        "background_color": "#f6f7f9",
+        "theme_color": "#16202e",
+        "icons": [
+            {
+                "src": f"data:image/png;base64,{icon_b64}",
+                "sizes": "192x192",
+                "type": "image/png",
+            }
+        ],
+    }
+    manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const doc = window.parent.document;
+            if (!doc.querySelector('link[rel="manifest"]')) {{
+                const link = doc.createElement('link');
+                link.rel = 'manifest';
+                link.href = 'data:application/manifest+json;base64,{manifest_b64}';
+                doc.head.appendChild(link);
+            }}
+            if (!doc.querySelector('link[rel="apple-touch-icon"]')) {{
+                const appleIcon = doc.createElement('link');
+                appleIcon.rel = 'apple-touch-icon';
+                appleIcon.href = 'data:image/png;base64,{icon_b64}';
+                doc.head.appendChild(appleIcon);
+            }}
+            let metaTheme = doc.querySelector('meta[name="theme-color"]');
+            if (!metaTheme) {{
+                metaTheme = doc.createElement('meta');
+                metaTheme.name = 'theme-color';
+                doc.head.appendChild(metaTheme);
+            }}
+            metaTheme.content = '#16202e';
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+inject_pwa_head()
+
 # ==========================================
-# СТИЛИЗАЦИЯ (CSS)
+# СТИЛИЗАЦИЯ (CSS + МОБИЛЬНАЯ АДАПТАЦИЯ)
 # ==========================================
 st.markdown(
     """
@@ -101,6 +170,37 @@ st.markdown(
         padding: 20px;
         box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
     }
+    .mobile-pwa-hint {
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        color: #1e3a8a;
+        border-radius: 10px;
+        padding: 10px 14px;
+        font-size: 13px;
+        margin-bottom: 14px;
+    }
+    @media (max-width: 768px) {
+        .block-container {
+            padding-top: 1.2rem !important;
+            padding-left: 0.85rem !important;
+            padding-right: 0.85rem !important;
+        }
+        .hero-card {
+            padding: 18px 18px;
+            border-radius: 14px;
+        }
+        .hero-card h1 {
+            font-size: 20px;
+        }
+        .result-card {
+            padding: 14px;
+            border-radius: 12px;
+        }
+        div[data-testid="stButton"] > button {
+            min-height: 46px;
+            font-size: 15px;
+        }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -128,8 +228,8 @@ def get_client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
-def prepare_image(uploaded_file, max_side: int = 640) -> tuple[Image.Image, dict, str]:
-    raw_bytes = uploaded_file.getvalue()
+def prepare_image(media_file, max_side: int = 640) -> tuple[Image.Image, dict, str]:
+    raw_bytes = media_file.getvalue()
     file_hash = hashlib.md5(raw_bytes).hexdigest()
 
     pil_img = Image.open(io.BytesIO(raw_bytes))
@@ -246,7 +346,7 @@ def ask_ai(contents: list, temp: float = 0.25) -> tuple[str, int, str]:
 
 def lock_and_queue_audit():
     if st.session_state.get("current_image") is None:
-        st.session_state["audit_error"] = "Сначала загрузите изображение планировки."
+        st.session_state["audit_error"] = "Сначала загрузите или снимите изображение планировки."
         return
     st.session_state["audit_error"] = ""
     st.session_state["audit_completed"] = True
@@ -285,6 +385,8 @@ with st.sidebar:
     else:
         st.warning("API-ключ не задан")
 
+    st.caption("Мобильный доступ (PWA): откройте ссылку с телефона и нажмите «На экран Домой».")
+
     if st.button("Очистить результаты и чат", key="clear_state_btn", use_container_width=True):
         st.session_state["audit_report"] = ""
         st.session_state["audit_meta"] = None
@@ -303,9 +405,18 @@ with st.sidebar:
 st.markdown(
     """
     <div class="hero-card">
-        <div class="hero-badge">ARCHITECTURAL AI STUDIO • СНиП / ҚНжЕ / ҚР ЕЖ</div>
+        <div class="hero-badge">ARCHITECTURAL AI STUDIO • СНиП / ҚНжЕ / ҚР ЕЖ • MOBILE PWA</div>
         <h1>🏛️ ArchiTech Studio — Экспресс-аудит планировок</h1>
-        <p>Быстрый анализ планов и консультации по нормам РК • Команда ArchiTech (АЖиОЗ 25-14)</p>
+        <p>Быстрый анализ планов и консультации по нормам РК (веб-версия и мобильный режим) • Команда ArchiTech (АЖиОЗ 25-14)</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    """
+    <div class="mobile-pwa-hint">
+        📱 <b>Мобильное приложение (PWA в Streamlit):</b> сайт адаптирован под смартфоны, поддерживает съёмку плана камерой и добавление на главный экран через меню браузера (<i>«Добавить на главный экран» / «На экран Домой»</i>).
     </div>
     """,
     unsafe_allow_html=True,
@@ -344,10 +455,24 @@ with tab_audit:
                 "Свет, инсоляция и функциональное зонирование",
             ],
         )
-        uploaded = st.file_uploader("Загрузите план или эскиз (PNG, JPG)", type=["png", "jpg", "jpeg"])
 
-        if uploaded is not None:
-            img_obj, meta, file_hash = prepare_image(uploaded, max_side=640)
+        input_mode = st.radio(
+            "Источник плана",
+            ["Загрузить файл (PNG, JPG)", "Снять камерой (мобильный режим)"],
+            horizontal=True,
+        )
+
+        source_media = None
+        if input_mode == "Загрузить файл (PNG, JPG)":
+            source_media = st.file_uploader(
+                "Загрузите план или эскиз (PNG, JPG)",
+                type=["png", "jpg", "jpeg"],
+            )
+        else:
+            source_media = st.camera_input("Сделайте фото чертежа или эскиза")
+
+        if source_media is not None:
+            img_obj, meta, file_hash = prepare_image(source_media, max_side=640)
             if file_hash != st.session_state["current_hash"]:
                 st.session_state["current_image"] = img_obj
                 st.session_state["current_hash"] = file_hash
@@ -439,7 +564,7 @@ with tab_audit:
                 key="download_report_btn",
             )
         elif not st.session_state.get("audit_error"):
-            st.info("Загрузите чертёж слева и нажмите «Запустить анализ планировки».")
+            st.info("Загрузите или снимите чертёж слева и нажмите «Запустить анализ планировки».")
 
         st.markdown("</div>", unsafe_allow_html=True)
 
