@@ -245,6 +245,7 @@ def ask_ai(contents: list, temp: float = 0.25) -> tuple[str, int, str]:
 st.session_state.setdefault("active_key_idx", 0)
 st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_meta", None)
+st.session_state.setdefault("audit_badge", "")
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("current_hash", "")
 st.session_state.setdefault("chat_messages", [])
@@ -267,9 +268,10 @@ with st.sidebar:
     else:
         st.warning("API-ключ не задан")
 
-    if st.button("Очистить результаты и чат", use_container_width=True):
+    if st.button("Очистить результаты и чат", key="clear_state_btn", use_container_width=True):
         st.session_state["audit_report"] = ""
         st.session_state["audit_meta"] = None
+        st.session_state["audit_badge"] = ""
         st.session_state["chat_messages"] = []
         st.session_state["chat_attached_img"] = None
         st.rerun()
@@ -331,6 +333,7 @@ with tab_audit:
                 st.session_state["current_hash"] = file_hash
                 st.session_state["audit_meta"] = meta
                 st.session_state["audit_report"] = ""
+                st.session_state["audit_badge"] = ""
 
             st.image(st.session_state["current_image"], caption="Подготовленный план", use_container_width=True)
 
@@ -342,7 +345,12 @@ with tab_audit:
             if meta["warnings"]:
                 st.caption("Особенности снимка: " + ", ".join(meta["warnings"]))
 
-        run_btn = st.button("🚀 Запустить анализ планировки", type="primary", use_container_width=True)
+        run_btn = st.button(
+            "🚀 Запустить анализ планировки",
+            key="run_audit_btn",
+            type="primary",
+            use_container_width=True,
+        )
         st.markdown("</div>", unsafe_allow_html=True)
 
     with col_right:
@@ -357,7 +365,8 @@ with tab_audit:
                 prompt = (
                     f"Ты — старший архитектор-эксперт и консультант по строительным нормам и правилам "
                     f"Республики Казахстан (СНиП РК, ҚНжЕ, ҚР ЕЖ), специализирующийся на анализе "
-                    f"планировочных решений, эргономике и функциональном зонировании.\n"
+                    f"планировочных решений, эргономике, функциональном зонировании и сценариях "
+                    f"повседневного использования пространства.\n"
                     f"Язык ответа: {out_lang}.\n"
                     f"Тип объекта / помещения: {object_type}.\n"
                     f"Фокус проверки: {focus_area}.\n\n"
@@ -366,17 +375,19 @@ with tab_audit:
                     f"и указано в параметрах.\n\n"
                     f"Сформируй ответ в 4 чётких разделах:\n"
                     f"1. Что изображено на плане и общая логика пространства: опиши зоны, помещения, "
-                    f"перегородки, проёмы, мебель, потоки движения и зонирование.\n"
+                    f"перегородки, проёмы, мебель, потоки движения и зонирование (приватные, общие "
+                    f"и хозяйственно-технические зоны).\n"
                     f"2. Потенциальные ошибки, узкие места и вопросы к нормам РК (СНиП / ҚНжЕ / ҚР ЕЖ): "
-                    f"укажи эргономические риски, конфликт открывания дверей, проходы, мокрые/инженерные "
-                    f"зоны, освещённость/инсоляцию и эвакуацию/безопасность.\n"
+                    f"укажи эргономические риски, узкие проходы, конфликт открывания дверей, доступ к "
+                    f"санузлу/кухне, мокрые и инженерные зоны, освещённость/инсоляцию и безопасность/эвакуацию.\n"
                     f"3. Конкретные рекомендации по улучшению: дай практичные архитектурно-планировочные "
-                    f"решения и приоритетные шаги.\n"
+                    f"решения по перераспределению зон, эргономике, проходам и выдели приоритетные шаги.\n"
                     f"4. Каких данных и размеров не хватает для точной проверки: перечисли недостающие "
-                    f"размеры, площади, отметки, стояки/вентиляцию/несущие стены, стороны света.\n\n"
+                    f"размеры в мм/см, площади, отметки высот, расположение стояков/вентиляции/несущих "
+                    f"конструкций и стороны света.\n\n"
                     f"Жёсткие правила: не выдумывай точные размеры, площади, расстояния и градусы, "
-                    f"если они не подписаны на плане; если элемент неразборчив — прямо укажи это; "
-                    f"пиши по делу, без лишней воды."
+                    f"если они не подписаны на плане; если элемент на чертеже неразборчив или спорный — "
+                    f"прямо напиши об этом вместо догадок; пиши по делу, без лишней воды и пустых вступлений."
                 )
                 with st.spinner("Анализируем планировку..."):
                     try:
@@ -384,11 +395,13 @@ with tab_audit:
                             [prompt, st.session_state["current_image"]], temp=0.25
                         )
                         st.session_state["audit_report"] = report
-                        st.caption(f"Модель: {model_used} • Ключ #{key_num}")
+                        st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
                     except Exception as exc:
                         st.error(str(exc))
 
         if st.session_state["audit_report"]:
+            if st.session_state["audit_badge"]:
+                st.caption(st.session_state["audit_badge"])
             st.markdown(st.session_state["audit_report"])
             stamp = datetime.now().strftime("%Y%m%d_%H%M")
             st.download_button(
@@ -396,6 +409,7 @@ with tab_audit:
                 data=st.session_state["audit_report"],
                 file_name=f"audit_report_{stamp}.txt",
                 mime="text/plain",
+                key="download_report_btn",
             )
         else:
             st.info("Загрузите чертёж слева и нажмите «Запустить анализ планировки».")
