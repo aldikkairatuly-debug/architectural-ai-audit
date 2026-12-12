@@ -10,7 +10,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 MODEL = "gemini-3.8-flash"
-FALLBACK_MODELS = ("gemini-2.5-flash",)
+FALLBACK_MODELS: tuple[str, ...] = ()
 
 st.set_page_config(
     page_title="Architectural AI Audit | ArchiTech Studio",
@@ -59,6 +59,11 @@ st.markdown(
     }
     section[data-testid="stSidebar"] button:hover {
         background-color: #475569 !important;
+    }
+    button:focus,
+    button:focus-visible {
+        outline: none !important;
+        box-shadow: none !important;
     }
     .hero-card {
         background: linear-gradient(135deg, #16202e 0%, #243447 60%, #2d435c 100%);
@@ -246,6 +251,7 @@ st.session_state.setdefault("active_key_idx", 0)
 st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_meta", None)
 st.session_state.setdefault("audit_badge", "")
+st.session_state.setdefault("audited_hash", "")
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("current_hash", "")
 st.session_state.setdefault("chat_messages", [])
@@ -272,6 +278,7 @@ with st.sidebar:
         st.session_state["audit_report"] = ""
         st.session_state["audit_meta"] = None
         st.session_state["audit_badge"] = ""
+        st.session_state["audited_hash"] = ""
         st.session_state["chat_messages"] = []
         st.session_state["chat_attached_img"] = None
         st.rerun()
@@ -334,6 +341,7 @@ with tab_audit:
                 st.session_state["audit_meta"] = meta
                 st.session_state["audit_report"] = ""
                 st.session_state["audit_badge"] = ""
+                st.session_state["audited_hash"] = ""
 
             st.image(st.session_state["current_image"], caption="Подготовленный план", use_container_width=True)
 
@@ -345,10 +353,17 @@ with tab_audit:
             if meta["warnings"]:
                 st.caption("Особенности снимка: " + ", ".join(meta["warnings"]))
 
+        already_audited = (
+            bool(st.session_state["current_hash"])
+            and st.session_state["audited_hash"] == st.session_state["current_hash"]
+            and bool(st.session_state["audit_report"])
+        )
+
         run_btn = st.button(
-            "🚀 Запустить анализ планировки",
+            "✅ Аудит выполнен" if already_audited else "🚀 Запустить анализ планировки",
             key="run_audit_btn",
             type="primary",
+            disabled=already_audited,
             use_container_width=True,
         )
         st.markdown("</div>", unsafe_allow_html=True)
@@ -395,7 +410,9 @@ with tab_audit:
                             [prompt, st.session_state["current_image"]], temp=0.25
                         )
                         st.session_state["audit_report"] = report
+                        st.session_state["audited_hash"] = st.session_state["current_hash"]
                         st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
+                        st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
 
