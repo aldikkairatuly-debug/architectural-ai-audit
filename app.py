@@ -251,7 +251,7 @@ st.session_state.setdefault("active_key_idx", 0)
 st.session_state.setdefault("audit_report", "")
 st.session_state.setdefault("audit_meta", None)
 st.session_state.setdefault("audit_badge", "")
-st.session_state.setdefault("audited_hash", "")
+st.session_state.setdefault("audit_completed", False)
 st.session_state.setdefault("is_running", False)
 st.session_state.setdefault("current_image", None)
 st.session_state.setdefault("current_hash", "")
@@ -279,7 +279,7 @@ with st.sidebar:
         st.session_state["audit_report"] = ""
         st.session_state["audit_meta"] = None
         st.session_state["audit_badge"] = ""
-        st.session_state["audited_hash"] = ""
+        st.session_state["audit_completed"] = False
         st.session_state["is_running"] = False
         st.session_state["chat_messages"] = []
         st.session_state["chat_attached_img"] = None
@@ -343,7 +343,7 @@ with tab_audit:
                 st.session_state["audit_meta"] = meta
                 st.session_state["audit_report"] = ""
                 st.session_state["audit_badge"] = ""
-                st.session_state["audited_hash"] = ""
+                st.session_state["audit_completed"] = False
 
             st.image(st.session_state["current_image"], caption="Подготовленный план", use_container_width=True)
 
@@ -355,17 +355,14 @@ with tab_audit:
             if meta["warnings"]:
                 st.caption("Особенности снимка: " + ", ".join(meta["warnings"]))
 
-        already_done = (
-            bool(st.session_state["current_hash"])
-            and st.session_state["audited_hash"] == st.session_state["current_hash"]
-            and bool(st.session_state["audit_report"])
-        )
+        is_locked = bool(st.session_state["audit_completed"]) or bool(st.session_state["is_running"])
+        btn_label = "✅ Аудит выполнен" if st.session_state["audit_completed"] else "🚀 Запустить анализ планировки"
 
         run_btn = st.button(
-            "✅ Аудит выполнен" if already_done else "🚀 Запустить анализ планировки",
+            btn_label,
             key="run_audit_btn",
             type="primary",
-            disabled=already_done or st.session_state["is_running"],
+            disabled=is_locked,
             use_container_width=True,
         )
         st.markdown("</div>", unsafe_allow_html=True)
@@ -374,7 +371,7 @@ with tab_audit:
         st.markdown('<div class="result-card">', unsafe_allow_html=True)
         st.subheader("2. Экспертное заключение ИИ")
 
-        if run_btn and not already_done and not st.session_state["is_running"]:
+        if run_btn and not is_locked:
             if st.session_state["current_image"] is None:
                 st.error("Сначала загрузите изображение планировки.")
             else:
@@ -413,8 +410,8 @@ with tab_audit:
                             [prompt, st.session_state["current_image"]], temp=0.25
                         )
                     st.session_state["audit_report"] = report
-                    st.session_state["audited_hash"] = st.session_state["current_hash"]
                     st.session_state["audit_badge"] = f"Модель: {model_used} • Ключ #{key_num}"
+                    st.session_state["audit_completed"] = True
                 except Exception as exc:
                     st.error(str(exc))
                 finally:
