@@ -440,12 +440,7 @@ with st.sidebar:
     lang = st.session_state["lang"]
     t = TEXTS[lang]
 
-    keys_count = len(get_api_keys())
-    active_num = (st.session_state["active_key_idx"] % max(keys_count, 1)) + 1 if keys_count else 0
-
-    if keys_count:
-        st.success(t["keys_ok"].format(count=keys_count, num=active_num))
-    else:
+    if not get_api_keys():
         st.warning(t["keys_missing"])
 
     if st.button(t["clear_btn"], key="clear_state_btn", use_container_width=True):
@@ -571,8 +566,6 @@ with tab_audit:
                     st.rerun()
 
         if st.session_state["audit_report"]:
-            if st.session_state["audit_badge"]:
-                st.caption(st.session_state["audit_badge"])
             st.markdown(st.session_state["audit_report"])
             stamp = datetime.now().strftime("%Y%m%d_%H%M")
             st.download_button(
@@ -643,7 +636,6 @@ with tab_chat:
                 try:
                     reply, key_num, model_used = ask_ai(payload, temp=0.4, t=t)
                     st.markdown(reply)
-                    st.caption(t["badge_fmt"].format(model=model_used, key=key_num))
                     st.session_state["chat_messages"].append({"role": "assistant", "content": reply})
                 except Exception as exc:
                     st.error(str(exc))
